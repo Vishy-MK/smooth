@@ -178,6 +178,7 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    FilmStop,
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -329,6 +330,13 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// A recording that is going on.
+#[derive(Clone, Copy)]
+pub struct Film {
+    /// Since when, once there is a first picture.
+    pub since: Option<Instant>,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -337,6 +345,8 @@ pub enum Pill {
     Volume,
     Toast,
     Shot,
+    /// The screen is being recorded.
+    Film,
     Code,
     Timer,
     Media,
@@ -395,6 +405,7 @@ pub struct State {
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
+    pub film: Option<Film>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
@@ -481,6 +492,7 @@ impl State {
             toast: None,
             code: None,
             shot: None,
+            film: None,
             volume_until: None,
             tray: vec![],
             weather: None,
@@ -602,6 +614,8 @@ impl State {
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
+        } else if self.film.is_some() {
+            Pill::Film
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {

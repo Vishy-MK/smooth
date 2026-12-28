@@ -44,6 +44,16 @@ impl Area {
     pub fn grow(self, by: i32) -> Self {
         Self::new(self.l - by, self.t - by, self.r + by, self.b + by)
     }
+    /// The part of a screen of this size to make a film of. Encoders want even numbers, and not too small ones.
+    pub fn film(self, w: i32, h: i32) -> Self {
+        let side = |from: i32, to: i32, max: i32| {
+            let long = (to.min(max) - from.max(0)).max(128).min(max) & !1;
+            let from = from.max(0).min(max - long);
+            (from, from + long)
+        };
+        let ((l, r), (t, b)) = (side(self.l, self.r, w), side(self.t, self.b, h));
+        Self::new(l, t, r, b)
+    }
     /// What was dragged from one point to another; `None` while it is still a click.
     pub fn dragged(a: (i32, i32), b: (i32, i32)) -> Option<Self> {
         let s = Self::new(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
@@ -262,6 +272,17 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn films() {
+        for (from, to) in [
+            (Area::new(10, 20, 511, 420), Area::new(10, 20, 510, 420)),
+            (Area::new(-50, -50, 5000, 5000), Area::new(0, 0, 1366, 768)),
+            (Area::new(1360, 760, 1366, 768), Area::new(1238, 640, 1366, 768)),
+        ] {
+            assert_eq!(from.film(1366, 768), to);
+        }
+    }
     fn white(w: u32, h: u32) -> Canvas {
         Canvas::new(w, h, vec![255; (w * h * 4) as usize])
     }

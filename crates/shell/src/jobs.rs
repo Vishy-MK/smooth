@@ -6,6 +6,7 @@ use smooth_core::feeds::{self, Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
+use smooth_core::snap::Area;
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
@@ -21,6 +22,17 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
+/// How a recording of the screen goes on.
+pub enum Filming {
+    /// It gets ready. It stops when the first is dropped, and the other end of the second is gone once the file is whole.
+    On(Sender<()>, Receiver<()>),
+    Began,
+    /// The user has seen enough.
+    Stop,
+    /// Here it is; `None` if nothing came of it.
+    Over(Option<Copied>),
+}
+
 pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
@@ -38,6 +50,7 @@ pub enum Msg {
     Copied(Copied),
     /// A screenshot of ours; `None` if it could not be kept.
     Shot(Option<Copied>),
+    Film(Filming),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -198,12 +211,31 @@ fn kept(p: &Pixels, path: &std::path::Path, shot: bool) -> Copied {
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
     }
 }
+/// A name with the time in it that no file has yet.
+fn unused(dir: std::path::PathBuf, what: &str, end: &str) -> Option<std::path::PathBuf> {
+    let name = format!("{what} {}", date::stamp(os::util::local_now()));
+    (1..100).map(|n| dir.join(if n == 1 { format!("{name}.{end}") } else { format!("{name} ({n}).{end}") })).find(|p| !p.exists())
+}
+/// Record a part of a monitor on this thread until the shell has enough. `face` is what it looks like at the start.
+pub fn film(link: &Link, monitor: isize, area: Area, sound: bool, face: Pixels) {
+    let (stop, wait) = channel();
+    let (_whole, done) = channel();
+    link.send(Msg::Film(Filming::On(stop, done)));
+    let save = || {
+        let path = unused(os::util::videos_dir()?, tr("Recording"), "mp4")?;
+        os::film::record(monitor, area, sound, &path, || link.send(Msg::Film(Filming::Began)), &wait).map_err(|e| eprintln!("recording: {e}")).ok()?;
+        Some(Copied {
+            picture: Some(Picture { w: area.w() as u32, h: area.h() as u32, bytes: path.metadata().map_or(0, |m| m.len()), shot: true }),
+            small: Some(face),
+            kind: StashKind::Files(vec![path.to_string_lossy().into_owned()]),
+        })
+    };
+    link.send(Msg::Film(Filming::Over(save())));
+}
 /// Save a screenshot of ours where Windows keeps them, and copy it.
 pub fn keep_shot(link: &Link, p: &Pixels) {
     let save = || {
-        let dir = os::util::screenshots_dir()?;
-        let name = format!("{} {}", tr("Screenshot"), date::stamp(os::util::local_now()));
-        let path = (1..100).map(|n| dir.join(if n == 1 { format!("{name}.png") } else { format!("{name} ({n}).png") })).find(|p| !p.exists())?;
+        let path = unused(os::util::screenshots_dir()?, tr("Screenshot"), "png")?;
         os::image::save_png(&path, p).ok()?;
         os::clipboard::write(link.host, &os::clipboard::Clip::Png(std::fs::read(&path).ok()?));
         Some(kept(p, &path, true))

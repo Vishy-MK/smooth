@@ -161,6 +161,7 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+            Act::FilmStop => self.end_film(false),
             Act::TimerStop => {
                 self.st.timer = None;
                 self.cancel(Tick::Second);
@@ -184,7 +185,8 @@ impl App {
             }
             Act::StashDelete(id) => {
                 // Thrown away right after it was taken: then the file is not wanted either.
-                if let (true, Some(StashKind::Image(p))) = (self.st.shot.is_some_and(|s| s.id == id), self.st.stash.get(id).map(|i| i.kind.clone())) {
+                let file = self.st.shot.filter(|s| s.id == id).and_then(|_| self.st.stash.get(id)?.face().map(str::to_string));
+                if let Some(p) = file {
                     if !std::path::Path::new(&p).starts_with(crate::app::file("stash")) {
                         util::thread("recycle", move || util::recycle(&p));
                     }

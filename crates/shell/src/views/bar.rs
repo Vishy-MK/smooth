@@ -3,6 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
+use smooth_core::stash::StashKind;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
@@ -127,7 +128,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
-            Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::Shot => (st.stash.get(st.shot?.id).map(super::clips::title)?, Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -643,6 +644,16 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
             f.gap(16.0);
         }
+        Pill::Film => {
+            let time = st.film.and_then(|f| f.since).map_or(0, |t| t.elapsed().as_secs() as i64);
+            f.gap(16.0);
+            f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 5.0, c.bad));
+            f.gap(10.0);
+            f.sized(&countdown(time), &countdown(time.max(600)), 15.0, 600, c.text);
+            f.gap(10.0);
+            f.add(30.0, |ui, r| _ = ui.icon_button(r.center(30.0, 30.0), g::STOP, tr("Stop"), Act::FilmStop));
+            f.gap(8.0);
+        }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
@@ -711,7 +722,7 @@ fn pill(f: &mut Flow, st: &State) {
                 }
             });
             f.gap(11.0);
-            let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
+            let (title, sub) = (&super::clips::title(item), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
                 ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
@@ -720,7 +731,10 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(8.0);
             let mut keys = vec![(g::COPY, tr("Copy"), Act::StashCopy(shot.id)), (g::DELETE, tr("Delete"), Act::StashDelete(shot.id))];
             if let Some(p) = item.face() {
-                keys.insert(1, (g::EDIT, tr("Draw on it"), Act::Edit(p.into())));
+                keys.insert(1, match item.kind {
+                    StashKind::Image(_) => (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
+                    _ => (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
+                });
             }
             for (glyph, label, act) in keys {
                 f.add(30.0, |ui, r| _ = ui.icon_button(r.center(30.0, 30.0), glyph, label, act));

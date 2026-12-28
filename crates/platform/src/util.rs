@@ -266,6 +266,9 @@ pub fn reveal(path: &str) {
 pub fn screenshots_dir() -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_CREATE, None).ok().map(|p| take(p).into()) }
 }
+pub fn videos_dir() -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE, None).ok().map(|p| take(p).into()) }
+}
 /// Put a file into the Recycle Bin.
 pub fn recycle(path: &str) {
     let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();

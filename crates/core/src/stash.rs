@@ -75,6 +75,8 @@ impl StashItem {
     pub fn face(&self) -> Option<&str> {
         match &self.kind {
             StashKind::Image(p) => Some(p),
+            // A recording of the screen.
+            StashKind::Files(f) if self.shot() => f.first().map(String::as_str),
             StashKind::Files(f) => f.iter().find(|f| is_picture(f)).map(String::as_str),
             _ => None,
         }

@@ -4,6 +4,7 @@ use crate::app::{file, App, Tick};
 use crate::icons::BIG;
 use crate::jobs::Copied;
 use crate::overlay::Slot;
+use crate::jobs::Filming;
 use crate::state::*;
 use crate::surface::Place;
 use crate::take::{self, Load};
@@ -372,13 +373,43 @@ impl App {
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
+    pub fn filming(&mut self, f: Filming) {
+        match f {
+            Filming::On(stop, done) => {
+                self.film_end = Some((Some(stop), done));
+                self.st.film = Some(Film { since: None });
+            }
+            Filming::Began => self.st.film = Some(Film { since: Some(Instant::now()) }),
+            Filming::Stop => self.end_film(false),
+            Filming::Over(made) => {
+                self.film_end = None;
+                self.st.film = None;
+                self.cancel(Tick::Second);
+                match made {
+                    Some(c) if self.st.cfg.feeds.clipboard => self.copied(c),
+                    Some(c) => self.say(tr("Recording"), if let StashKind::Files(f) = &c.kind { &f[0] } else { "" }),
+                    None => self.say(tr("That did not work"), ""),
+                }
+            }
+        }
+        self.dirty |= topic::PILL;
+    }
+    /// Stop recording. Without the last bytes the file is worth nothing, so before Smooth goes it has to `wait`.
+    pub fn end_film(&mut self, wait: bool) {
+        if let Some((stop, done)) = &mut self.film_end {
+            *stop = None;
+            if wait {
+                let _ = done.recv_timeout(Duration::from_secs(4));
+            }
+        }
+    }
     /// Take a screenshot.
     pub fn snap(&mut self) {
         // Our own panel should not be in the picture.
         let wait = if self.panel().is_some() { Duration::from_millis(350) } else { Duration::ZERO };
         self.close(false);
         self.drop_shot();
-        snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Take(wait));
+        snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Take { wait, filming: self.st.film.is_some() });
     }
     pub fn draw_on(&mut self, path: String) {
         self.close(false);

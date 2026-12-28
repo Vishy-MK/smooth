@@ -210,6 +210,9 @@ pub fn title(i: &StashItem) -> String {
             None => i.line(),
         },
         StashKind::Files(f) => {
+            if i.shot() {
+                return tr("Recording").into();
+            }
             let first = f.first().map(|f| base(f)).unwrap_or_default();
             if f.len() > 1 {
                 format!("{first} +{}", f.len() - 1)
@@ -393,18 +396,21 @@ pub fn shot(ui: &mut Ui) {
         let r = a.center(w * k, h * k);
         ui.p.image(&b, r, if r.h > a.h - 2.0 && r.w > a.w - 2.0 { 18.0 } else { 6.0 }, 1.0);
     }
-    let s = ui.spot(a, &format!("{}: {}", tr("Screenshot"), tr("Draw on it")), 18.0, Act::Edit(p.into()));
+    let film = matches!(i.kind, StashKind::Files(_));
+    let (does, act) = if film { (tr("Open"), Act::Url(p.into())) } else { (tr("Draw on it"), Act::Edit(p.into())) };
+    let s = ui.spot(a, &format!("{}: {does}", title(i)), 18.0, act);
     s.alt = Act::Open(What::Menu(Menu::Stash(i.id)));
     s.take = Some(i.id);
     // Light over it would only dull the picture.
     s.glow = None;
     let keep = if i.pinned { (g::UNPIN, tr("Unpin")) } else { (g::PIN, tr("Keep")) };
-    for (glyph, label, act) in [
+    let keys = [
         (g::DELETE, tr("Delete"), Act::StashDelete(i.id)),
         (keep.0, keep.1, Act::StashPin(i.id)),
         (g::FOLDER, tr("Show in folder"), Act::Reveal(p.into())),
         (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
-    ] {
+    ];
+    for (glyph, label, act) in keys.into_iter().take(if film { 3 } else { 4 }) {
         ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), glyph, label, act);
     }
     foot.cut_left(8.0);

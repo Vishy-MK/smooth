@@ -61,7 +61,7 @@ pub fn run(args: &[String]) -> Result<()> {
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
         if matches!(name, "snap" | "snap-draw") {
-            let p = crate::snap::picture(&gfx, &st.pal, scale, name == "snap")?;
+            let p = crate::snap::picture(&gfx, &st.pal, scale, name == "snap", false)?;
             return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &p);
         }
         let Some(list) = pick(&mut st, name) else {
@@ -229,6 +229,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "film" => st.film = Some(Film { since: Some(Instant::now() - Duration::from_secs(83)) }),
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}

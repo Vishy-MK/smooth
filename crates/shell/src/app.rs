@@ -222,6 +222,8 @@ pub struct App {
     bubble: (isize, smooth_core::bubble::Bubble),
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
+    /// What ends the recording that is going on, and what tells that its file is whole.
+    pub film_end: Option<(Option<Sender<()>>, Receiver<()>)>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -324,6 +326,7 @@ impl App {
             shots: Default::default(),
             bubble: Default::default(),
             sketch: None,
+            film_end: None,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -518,6 +521,9 @@ impl App {
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
         } else if home && playing {
             self.after(Tick::Second, 1000);
+        }
+        if let Some(since) = self.st.film.and_then(|f| f.since).filter(|_| self.visible) {
+            self.after(Tick::Second, 1002 - since.elapsed().subsec_millis() as u64);
         }
         // When does what the pill shows run out?
         let now = Instant::now();
@@ -807,6 +813,7 @@ impl App {
                 }
             }
             Ev::Ending => {
+                self.end_film(true);
                 self.screen_time();
                 self.save();
             }
@@ -1018,6 +1025,7 @@ impl App {
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Shot(Some(c)) => self.copied(c),
+            Msg::Film(f) => self.filming(f),
             Msg::Shot(None) => self.say(tr("That did not work"), ""),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
@@ -2218,6 +2226,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.end_film(true);
         self.screen_time();
         self.save();
         audio::stop_listening();
