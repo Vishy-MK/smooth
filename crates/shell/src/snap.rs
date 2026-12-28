@@ -45,8 +45,19 @@ const COLOURS: [u32; 5] = [0xef4444, 0xfacc15, 0x3b82f6, 0xffffff, 0x111114];
 const BAR: f32 = 46.0;
 const ROOM: f32 = 18.0;
 
+/// What the bar offers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Menu {
+    /// A screenshot, or a recording. If one is going on, it can be stopped here.
+    First { filming: bool },
+    Shot,
+    Film,
+    Draw,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Press {
+    Shot,
+    Back,
     Region,
     Window,
     Full,
@@ -61,11 +72,13 @@ enum Press {
 }
 fn face(p: Press) -> (char, &'static str) {
     match p {
+        Press::Shot => (g::PICTURE, tr("Screenshot")),
+        Press::Back => (g::BACK, ""),
         Press::Region => (g::CROP, tr("Area")),
         Press::Window => (g::FRAME, tr("Window")),
         Press::Full => (g::FULL, tr("Full screen")),
         Press::Film => (g::RECORD, tr("Record")),
-        Press::Sound => (g::VOLUME[3], ""),
+        Press::Sound => (g::VOLUME[3], tr("Sound")),
         Press::Stop => (g::STOP, tr("Stop")),
         Press::Tool(Tool::Pen) => (g::PEN, ""),
         Press::Tool(Tool::Highlighter) => (g::MARKER, ""),
@@ -89,13 +102,15 @@ struct Bar {
     keys: Vec<(Press, Area)>,
 }
 impl Bar {
-    fn new(gfx: &Gfx, c: &Palette, scale: f32, take: bool, filming: bool) -> Result<Bar> {
-        let list: Vec<Press> = if take {
-            let film: &[Press] = if filming { &[Press::Stop] } else { &[Press::Film, Press::Sound] };
-            [&[Press::Region, Press::Window, Press::Full], film, &[Press::Close]].concat()
-        } else {
-            let tools = [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Blur].map(Press::Tool);
-            tools.into_iter().chain((0..COLOURS.len()).map(Press::Colour)).chain([Press::Undo, Press::Close, Press::Done]).collect()
+    fn new(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Bar> {
+        let list: Vec<Press> = match menu {
+            Menu::First { filming } => vec![Press::Shot, if filming { Press::Stop } else { Press::Film }, Press::Close],
+            Menu::Shot => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Close],
+            Menu::Film => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Sound, Press::Close],
+            Menu::Draw => {
+                let tools = [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Blur].map(Press::Tool);
+                tools.into_iter().chain((0..COLOURS.len()).map(Press::Colour)).chain([Press::Undo, Press::Close, Press::Done]).collect()
+            }
         };
         let mut x = ROOM + 6.0;
         let cells: Vec<(Press, Rect)> = list
@@ -108,7 +123,7 @@ impl Bar {
                     _ => gfx.shared.measure(label, 13.0, 600, None).0.ceil() + 46.0,
                 };
                 // A little air between groups.
-                if matches!(p, Press::Colour(0) | Press::Undo | Press::Film | Press::Stop) {
+                if matches!(p, Press::Colour(0) | Press::Undo | Press::Sound) {
                     x += 8.0;
                 }
                 let r = rect(x, ROOM + (BAR - 34.0) / 2.0, w, 34.0);
@@ -162,12 +177,17 @@ fn cell(p: &mut Painter, key: Press, r: Rect, fill: Color, ink: Color, ring: Col
 }
 
 /// What the bars look like, for `smooth --render`.
-pub fn picture(gfx: &Gfx, c: &Palette, scale: f32, take: bool, filming: bool) -> Result<Pixels> {
-    let b = Bar::new(gfx, c, scale, take, filming)?;
+pub fn picture(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Pixels> {
+    let b = Bar::new(gfx, c, scale, menu)?;
     let d = Dib::new(b.w, b.h).ok_or(Error::from(E_FAIL))?;
     d.fill(d.all(), rgb(0x5a6a8a));
     d.blend(&Dib::of(&b.rest).ok_or(Error::from(E_FAIL))?, (0, 0), d.all());
-    for (n, from) in [(0, &b.lit), (1, &b.hover), (if take { 3 } else { 5 }, &b.lit)] {
+    let looks = match menu {
+        Menu::First { .. } => vec![(0, &b.hover)],
+        Menu::Shot | Menu::Film => vec![(1, &b.lit), (2, &b.hover)],
+        Menu::Draw => vec![(0, &b.lit), (1, &b.hover), (5, &b.lit)],
+    };
+    for (n, from) in looks {
         if let (Some((_, a)), Some(from)) = (b.keys.get(n), Dib::of(from)) {
             d.blend(&from, (0, 0), *a);
         }
@@ -190,7 +210,11 @@ pub fn start(gfx: &Gfx, c: &Palette, link: &Link, job: Job) {
     let (Some(m), link, solid, accent) = (monitors.into_iter().find(|m| m.id == here), link.clone(), c.solid, c.accent) else {
         return BUSY.store(false, SeqCst);
     };
-    let Ok(bar) = Bar::new(gfx, c, m.scale, matches!(job, Job::Take { .. }), matches!(job, Job::Take { filming: true, .. })) else {
+    let menus = match job {
+        Job::Take { filming, .. } => vec![Menu::First { filming }, Menu::Shot, Menu::Film],
+        Job::Draw(_) => vec![Menu::Draw],
+    };
+    let Ok(bars) = menus.into_iter().map(|n| Bar::new(gfx, c, m.scale, n)).collect::<Result<Vec<_>>>() else {
         link.send(Msg::Shot(None));
         return BUSY.store(false, SeqCst);
     };
@@ -199,12 +223,12 @@ pub fn start(gfx: &Gfx, c: &Palette, link: &Link, job: Job) {
         let done = match job {
             Job::Take { wait, .. } => {
                 std::thread::sleep(wait);
-                take(&bar, &m, accent)
+                take(&bars, &m, accent)
             }
-            Job::Draw(path) => draw(&bar, &m, solid, &path).map(|p| p.map(Taken::Picture)),
+            Job::Draw(path) => draw(&bars[0], &m, solid, &path).map(|p| p.map(Taken::Picture)),
         };
         // A recording goes on right here, and should have nothing of this with it.
-        drop(bar);
+        drop(bars);
         // The window is gone; the next one may come while this one is still being saved.
         BUSY.store(false, SeqCst);
         if before != 0 && done.is_ok() {
@@ -418,8 +442,9 @@ fn next(m: &mut MSG) -> bool {
     unsafe { GetMessageW(m, None, 0, 0).0 > 0 }
 }
 
-/// Let the user choose a part of the screen. `None` if they changed their mind.
-fn take(bar: &Bar, m: &Monitor, accent: Color) -> Result<Option<Taken>> {
+/// Let the user choose a part of the screen. `None` if they changed their mind. The first bar asks what it is for, the
+/// others are for a screenshot and for a recording. Whoever drags at once wants a screenshot.
+fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
     let [x0, y0, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|i| unsafe { GetSystemMetrics(i) });
     let here = |a: Area| Area::new(a.l - x0, a.t - y0, a.r - x0, a.b - y0).and(Area::new(0, 0, w, h));
     let gone = || Error::from(E_OUTOFMEMORY);
@@ -438,7 +463,8 @@ fn take(bar: &Bar, m: &Monitor, accent: Color) -> Result<Option<Taken>> {
     let under = |p: (i32, i32)| windows.iter().find(|a| a.has(p)).copied();
     let screen_at = |p: (i32, i32)| screens.iter().find(|a| a.has(p)).copied();
     let mine = here(Area::new(m.x, m.y, m.x + m.w, m.y + m.h));
-    let mut shown = Shown::new(bar, (mine.l + (mine.w() - bar.w) / 2, mine.t + (20.0 * m.scale) as i32)).ok_or_else(gone)?;
+    let show = |i: usize| Shown::new(&bars[i], (mine.l + (mine.w() - bars[i].w) / 2, mine.t + (20.0 * m.scale) as i32));
+    let mut shown = show(0).ok_or_else(gone)?;
     let thick = (2.0 * m.scale).round() as i32;
 
     let win = Window::new(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, x0, y0, w, h)?;
@@ -476,8 +502,7 @@ fn take(bar: &Bar, m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                         shown.paint(&back, |k| match k {
                             Press::Region => !only_windows,
                             Press::Window => only_windows,
-                            Press::Film => film,
-                            Press::Sound => film && SOUND.load(SeqCst),
+                            Press::Sound => SOUND.load(SeqCst),
                             _ => false,
                         });
                     }
@@ -514,19 +539,20 @@ fn take(bar: &Bar, m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                     }
                     chosen = None;
                 } else if let Some(k) = shown.down.take().filter(|k| shown.key(at) == Some(*k)) {
+                    let old = shown.area();
                     match k {
+                        Press::Shot | Press::Film | Press::Back => {
+                            film = k == Press::Film;
+                            only_windows = false;
+                            shown = show([Press::Back, Press::Shot, Press::Film].iter().position(|x| *x == k).unwrap_or(0)).ok_or_else(gone)?;
+                            shown.over = shown.key(at);
+                        }
                         Press::Full => return Ok(done(mine, film)),
                         Press::Stop => return Ok(Some(Taken::Stop)),
-                        Press::Film => film = !film,
-                        Press::Sound => {
-                            // Whoever wants sound wants a film.
-                            SOUND.store(!film || !SOUND.load(SeqCst), SeqCst);
-                            film = true;
-                        }
-                        Press::Close => return Ok(None),
+                        Press::Sound => _ = SOUND.fetch_xor(true, SeqCst),
                         k => only_windows = k == Press::Window,
                     }
-                    win.again(shown.area());
+                    win.again(old.with(shown.area()));
                 }
             }
             // On release, or whatever is below would get that and open a menu.
@@ -667,7 +693,7 @@ mod tests {
 
     /// `cargo test -p smooth-shell live -- --ignored --test-threads 1` shows both windows for a moment and works them
     /// with messages of its own. The pointer, the clipboard and the pictures of the user are left alone.
-    fn live<T>(job: impl FnOnce(&Bar, &Monitor) -> Result<T>, script: impl FnOnce(&Bar, &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
+    fn live<T>(job: impl FnOnce(&[Bar], &Monitor) -> Result<T>, script: impl FnOnce(&[Bar], &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let _queue = unsafe {
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
@@ -675,8 +701,8 @@ mod tests {
         };
         let gfx = Gfx::new().unwrap();
         let m = util::monitors().remove(0);
-        let bar = Bar::new(&gfx, &Palette::new(true, rgb(0x3b82f6), 0.6), m.scale, true, false).unwrap();
-        let script = script(&bar, &m);
+        let bars = [Menu::First { filming: false }, Menu::Shot, Menu::Film].map(|n| Bar::new(&gfx, &Palette::new(true, rgb(0x3b82f6), 0.6), m.scale, n).unwrap());
+        let script = script(&bars, &m);
         std::thread::spawn(move || unsafe {
             let h = (0..300).find_map(|_| {
                 std::thread::sleep(Duration::from_millis(10));
@@ -687,7 +713,7 @@ mod tests {
                 let _ = PostMessageW(h, msg, WPARAM(key), LPARAM((y << 16 | x & 0xffff) as isize));
             }
         });
-        job(&bar, &m).unwrap()
+        job(&bars, &m).unwrap()
     }
 
     #[test]
@@ -700,13 +726,20 @@ mod tests {
     }
     #[test]
     #[ignore = "covers the screen for a moment"]
-    fn live_record() {
-        let taken = live(|b, m| take(b, m, rgb(0x3b82f6)), |b, m| {
-            let r = b.keys.iter().find(|k| k.0 == Press::Film).unwrap().1;
+    fn live_menus() {
+        let click = |b: &Bar, m: &Monitor, k: Press| {
+            let r = b.keys.iter().find(|x| x.0 == k).unwrap().1;
             let at = ((m.w - b.w) / 2 + r.l + 9, (20.0 * m.scale) as i32 + r.t + 9);
-            vec![(WM_LBUTTONDOWN, 0, at), (WM_LBUTTONUP, 0, at), (WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (621, 481))]
+            [(WM_LBUTTONDOWN, 0, at), (WM_LBUTTONUP, 0, at)]
+        };
+        let drag = [(WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (621, 481))];
+        let film = live(|b, m| take(b, m, rgb(0x3b82f6)), |b, m| [&click(&b[0], m, Press::Film)[..], &drag].concat());
+        assert!(matches!(film, Some(Taken::Film(_, a, _, _)) if a == Area::new(300, 300, 620, 480)));
+        // There and back again, and then a screenshot.
+        let shot = live(|b, m| take(b, m, rgb(0x3b82f6)), |b, m| {
+            [&click(&b[0], m, Press::Film)[..], &click(&b[2], m, Press::Back), &click(&b[0], m, Press::Shot), &click(&b[1], m, Press::Full)].concat()
         });
-        assert!(matches!(taken, Some(Taken::Film(_, a, _, _)) if a == Area::new(300, 300, 620, 480)));
+        assert!(matches!(shot, Some(Taken::Picture(p)) if p.w as i32 == util::monitors()[0].w));
     }
     #[test]
     #[ignore = "covers the screen for a moment"]
@@ -723,7 +756,7 @@ mod tests {
         let (cx, cy) = (m.w / 2, m.h / 2 - 60);
         let script = vec![(WM_LBUTTONDOWN, 0, (cx - 50, cy)), (WM_MOUSEMOVE, 0, (cx + 50, cy)), (WM_LBUTTONUP, 0, (cx + 50, cy)), (WM_KEYDOWN, VK_RETURN.0 as usize, (0, 0))];
         let file = path.to_string_lossy().into_owned();
-        let p = live(|b, m| draw(b, m, rgb(0x101014), &file), |_, _| script).unwrap();
+        let p = live(|b, m| draw(&b[0], m, rgb(0x101014), &file), |_, _| script).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!((p.w, p.h), (400, 300));
         assert!(p.bgra.as_chunks::<4>().0.iter().filter(|q| q[..3] == [0x44, 0x44, 0xef]).count() > 100);

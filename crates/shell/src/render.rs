@@ -60,8 +60,17 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        if matches!(name, "snap" | "snap-draw") {
-            let p = crate::snap::picture(&gfx, &st.pal, scale, name == "snap", false)?;
+        use crate::snap::Menu;
+        let bar = match name {
+            "snap" => Some(Menu::First { filming: false }),
+            "snap-filming" => Some(Menu::First { filming: true }),
+            "snap-shot" => Some(Menu::Shot),
+            "snap-film" => Some(Menu::Film),
+            "snap-draw" => Some(Menu::Draw),
+            _ => None,
+        };
+        if let Some(menu) = bar {
+            let p = crate::snap::picture(&gfx, &st.pal, scale, menu)?;
             return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &p);
         }
         let Some(list) = pick(&mut st, name) else {

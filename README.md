@@ -44,7 +44,7 @@ Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you w
 <kbd>Enter</kbd> for all of it. It is copied, saved in *Pictures → Screenshots*, and drawn on with a pen, a highlighter, arrows and blur. Smooth does this
 itself; *Settings → Shortcuts → Win+Shift+S* hands it back to the Snipping Tool.
 
-**Record** in the same bar makes an MP4 of an area, a window's place or the whole screen instead, with what the computer plays if you turn that on, and never
+**Record** in the same bar has a menu of its own and makes an MP4 of an area, a window's place or the whole screen instead, with what the computer plays if you turn that on, and never
 with the microphone. The pill shows a red dot, the time and a button to stop; then the film waits there like a screenshot, and is in *Videos*.
 
 The picture flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
