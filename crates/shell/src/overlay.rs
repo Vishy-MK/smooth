@@ -920,6 +920,10 @@ impl Overlay {
         soon(self.hide_at);
         next
     }
+    /// The window everything is seen in.
+    pub fn window(&self) -> isize {
+        self.show
+    }
     pub fn raise(&self) {
         if self.side != Side::Gone {
             win::raise(self.show);

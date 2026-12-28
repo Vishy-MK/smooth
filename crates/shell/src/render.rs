@@ -1,5 +1,6 @@
 //! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
+use crate::snap::Say;
 use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
@@ -63,19 +64,8 @@ pub fn run(args: &[String]) -> Result<()> {
         if name == "snap-box" {
             return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &crate::snap::box_picture(&st.pal, scale)?);
         }
-        use crate::snap::Menu;
-        let bar = match name {
-            "snap" => Some(Menu::First { filming: false }),
-            "snap-filming" => Some(Menu::First { filming: true }),
-            "snap-shot" => Some(Menu::Shot),
-            "snap-film" => Some(Menu::Film),
-            "snap-rec" => Some(Menu::Rec),
-            "snap-draw" => Some(Menu::Draw),
-            _ => None,
-        };
-        if let Some(menu) = bar {
-            let p = crate::snap::picture(&gfx, &st.pal, scale, menu)?;
-            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &p);
+        if name == "snap-draw" {
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &crate::snap::picture(&gfx, &st.pal, scale)?);
         }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
@@ -242,6 +232,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "snap" | "snapshot" | "snapfilm" => {
+                        let menu = [("snap", Say::First), ("snapshot", Say::Shot), ("snapfilm", Say::Film)].into_iter().find(|x| x.0 == mode)?.1;
+                        st.snap = Some(Snap { window: 0, menu, windows: false });
+                    }
                     "film" => st.film = Some(Film { clock: Some(smooth_core::snap::Clock::start(Instant::now() - Duration::from_secs(83))), mic: false }),
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),

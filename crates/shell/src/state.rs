@@ -1,5 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
+use crate::snap::Say;
 use smooth_core::snap::Clock;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
@@ -180,6 +181,9 @@ pub enum Act {
     TimerPause,
     TimerStop,
     FilmStop,
+    FilmPause,
+    FilmMic,
+    Snap(Say),
     Tab(Tab),
     /// Copy it and put it where the user was writing.
     Paste(u64),
@@ -331,6 +335,15 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// A part of the screen is being chosen in this window.
+#[derive(Clone, Copy)]
+pub struct Snap {
+    pub window: isize,
+    /// First, Shot or Film.
+    pub menu: Say,
+    /// Only windows, and no areas.
+    pub windows: bool,
+}
 /// A recording that is going on.
 #[derive(Clone, Copy)]
 pub struct Film {
@@ -347,6 +360,8 @@ pub enum Pill {
     Volume,
     Toast,
     Shot,
+    /// A part of the screen is being chosen, and this is what for.
+    Snap(Say),
     /// The screen is being recorded.
     Film,
     Code,
@@ -408,6 +423,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub film: Option<Film>,
+    pub snap: Option<Snap>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
@@ -495,6 +511,7 @@ impl State {
             code: None,
             shot: None,
             film: None,
+            snap: None,
             volume_until: None,
             tray: vec![],
             weather: None,
@@ -609,15 +626,18 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if let Some(s) = self.snap {
+            Pill::Snap(s.menu)
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if self.film.is_some() {
+            // Nothing else may take the way to stop it.
+            Pill::Film
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
         } else if toast.is_some() {
             Pill::Toast
-        } else if self.film.is_some() {
-            Pill::Film
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if self.timer.is_some() {

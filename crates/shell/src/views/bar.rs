@@ -3,6 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
+use crate::snap::Say;
 use smooth_core::stash::StashKind;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
@@ -128,6 +129,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
+            // Only what is on it.
+            Pill::Snap(_) | Pill::Film => return None,
             Pill::Shot => (st.stash.get(st.shot?.id).map(super::clips::title)?, Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
@@ -568,6 +571,28 @@ fn music_keys(st: &State, t: &Track) -> impl Iterator<Item = (char, &'static str
     .filter_map(|(on, key)| on.then_some(key))
 }
 
+/// A button in the pill, with its name in words or as a hint. The accent colour says that it is on.
+fn key(f: &mut Flow, glyph: char, label: &str, words: bool, on: bool, act: Act) {
+    let c = f.c;
+    let w = if words { f.sh.measure(label, 13.0, 600, None).0.ceil() + 45.0 } else { 34.0 };
+    f.add(w, |ui, r| {
+        let r = r.center(w, 34.0);
+        let ink = if on { c.on_accent } else { c.text };
+        if on {
+            ui.p.fill(r, 17.0, c.accent);
+        }
+        if words {
+            ui.p.icon(glyph, rect(r.x + 11.0, r.y, 16.0, r.h), 14.0, ink);
+            ui.text(label, rect(r.x + 33.0, r.y, r.w - 34.0, r.h), 13.0, 600, ink);
+        } else {
+            ui.p.icon(glyph, r, 15.0, ink);
+        }
+        let s = ui.spot(r, label, 17.0, act);
+        s.tip = (!words).then(|| label.into());
+    });
+    f.gap(2.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
@@ -644,6 +669,32 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
             f.gap(16.0);
         }
+        Pill::Snap(menu) => {
+            f.gap(6.0);
+            let to = |s| Act::Snap(s);
+            if menu == Say::First {
+                key(f, g::PICTURE, tr("Screenshot"), true, false, to(Say::Shot));
+                if st.film.is_some() {
+                    key(f, g::STOP, tr("Stop"), true, false, Act::FilmStop);
+                } else {
+                    key(f, g::RECORD, tr("Record"), true, false, to(Say::Film));
+                }
+            } else {
+                let windows = st.snap.is_some_and(|s| s.windows);
+                key(f, g::BACK, tr("Back"), false, false, to(Say::First));
+                key(f, g::CROP, tr("Area"), true, !windows, to(Say::Area));
+                key(f, g::FRAME, tr("Window"), true, windows, to(Say::Window));
+                key(f, g::FULL, tr("Full screen"), true, false, to(Say::Full));
+            }
+            if menu == Say::Film {
+                let h = crate::snap::hear();
+                f.gap(6.0);
+                key(f, if h.computer { g::VOLUME[3] } else { g::MUTE }, tr("Sound"), false, h.computer, to(Say::Sound));
+                key(f, if h.mic { g::MIC } else { g::MIC_OFF }, tr("Microphone"), false, h.mic, to(Say::Mic));
+            }
+            key(f, g::CLOSE, tr("Close"), false, false, to(Say::Close));
+            f.gap(4.0);
+        }
         Pill::Film => {
             let clock = st.film.and_then(|f| f.clock);
             let time = clock.map_or(0, |c| c.at(std::time::Instant::now()).as_secs() as i64);
@@ -653,8 +704,11 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(10.0);
             f.sized(&countdown(time), &countdown(time.max(600)), 15.0, 600, c.text);
             f.gap(10.0);
-            f.add(30.0, |ui, r| _ = ui.icon_button(r.center(30.0, 30.0), g::STOP, tr("Stop"), Act::FilmStop));
-            f.gap(8.0);
+            let (paused, mic) = (clock.is_some_and(|c| c.paused()), st.film.is_some_and(|f| f.mic));
+            key(f, if paused { g::PLAY } else { g::PAUSE }, if paused { tr("Resume") } else { tr("Pause") }, false, paused, Act::FilmPause);
+            key(f, if mic { g::MIC } else { g::MIC_OFF }, tr("Microphone"), false, mic, Act::FilmMic);
+            key(f, g::STOP, tr("Stop"), false, false, Act::FilmStop);
+            f.gap(4.0);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };

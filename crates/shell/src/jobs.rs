@@ -27,15 +27,13 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Filming {
     /// It gets ready. It stops when the first is dropped, and the other end of the second is gone once the file is whole.
     /// The area is where on the desktop, unless it is the whole monitor.
-    On { orders: Sender<Order>, whole: Receiver<()>, monitor: isize, part: Option<Area>, mic: bool },
+    On { orders: Sender<Order>, whole: Receiver<()>, part: Option<Area>, mic: bool },
     Began,
     /// Pause, or go on.
     Pause,
     /// Turn the microphone on or off.
     Mic,
     NoMic,
-    /// The user has seen enough.
-    Stop,
     /// Here it is; `None` if nothing came of it.
     Over(Option<Copied>),
 }
@@ -57,6 +55,8 @@ pub enum Msg {
     Copied(Copied),
     /// A screenshot of ours; `None` if it could not be kept.
     Shot(Option<Copied>),
+    /// The window in which something is chosen, or that it is gone.
+    Snap(Option<isize>),
     Film(Filming),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -228,7 +228,7 @@ pub fn film(link: &Link, monitor: isize, area: Area, hear: Hear, face: Pixels) {
     let (orders, wait) = channel();
     let (_done, whole) = channel();
     let part = os::util::monitors().iter().find(|m| m.id == monitor && (area.w() < m.w & !1 || area.h() < m.h & !1)).map(|m| Area::new(area.l + m.x, area.t + m.y, area.r + m.x, area.b + m.y));
-    link.send(Msg::Film(Filming::On { orders, whole, monitor, part, mic: hear.mic }));
+    link.send(Msg::Film(Filming::On { orders, whole, part, mic: hear.mic }));
     let save = || {
         let path = unused(os::util::videos_dir()?, tr("Recording"), "mp4")?;
         let tell = |n| {

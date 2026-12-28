@@ -2,6 +2,8 @@
 use crate::app::{App, Tick};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::jobs::Filming;
+use crate::snap::Say;
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -161,7 +163,13 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
-            Act::FilmStop => self.end_film(false),
+            Act::FilmStop => {
+                self.end_film(false);
+                self.say_snap(Say::Close);
+            }
+            Act::FilmPause => self.filming(Filming::Pause),
+            Act::FilmMic => self.filming(Filming::Mic),
+            Act::Snap(s) => self.say_snap(s),
             Act::TimerStop => {
                 self.st.timer = None;
                 self.cancel(Tick::Second);

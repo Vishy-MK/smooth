@@ -224,9 +224,8 @@ pub struct App {
     pub sketch: Option<u64>,
     /// What ends the recording that is going on, and what tells that its file is whole.
     pub film_end: Option<(Option<Sender<os::film::Order>>, Receiver<()>)>,
-    /// Around what is being recorded, and the bar above.
+    /// Around what is being recorded.
     pub film_frame: Option<crate::snap::Frame>,
-    pub film_bar: Option<crate::snap::Hud>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -331,7 +330,6 @@ impl App {
             sketch: None,
             film_end: None,
             film_frame: None,
-            film_bar: None,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -1031,6 +1029,7 @@ impl App {
             Msg::Copied(c) => self.copied(c),
             Msg::Shot(Some(c)) => self.copied(c),
             Msg::Film(f) => self.filming(f),
+            Msg::Snap(w) => self.snapping(w),
             Msg::Shot(None) => self.say(tr("That did not work"), ""),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
@@ -1484,6 +1483,8 @@ impl App {
         };
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        // The way to choose, and to stop a recording, is in the pill.
+        let game = game && self.st.film.is_none() && self.st.snap.is_none();
         if game != self.game {
             self.game = game;
             if game {
@@ -1551,6 +1552,10 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        // It has to stay above the picture of the screen.
+        if self.st.snap.is_some() {
+            self.screens.iter().for_each(|s| s.raise());
+        }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
     fn news(&self, full: bool) -> bool {
@@ -1559,7 +1564,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.snap.is_some() || st.film.is_some() || st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {

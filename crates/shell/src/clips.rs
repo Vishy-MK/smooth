@@ -12,7 +12,7 @@ use crate::ui::Ui;
 use crate::views::{clips, topic};
 use crate::{snap, win};
 use smooth_compose::Bitmap;
-use smooth_core::config::Edge;
+use crate::snap::Say;
 use smooth_core::snap::Clock;
 use smooth_platform::film::Order;
 use smooth_core::config::Island;
@@ -378,13 +378,11 @@ impl App {
     }
     pub fn filming(&mut self, f: Filming) {
         match f {
-            Filming::On { orders, whole, monitor, part, mic } => {
+            Filming::On { orders, whole, part, mic } => {
                 self.film_frame = part.and_then(|a| snap::Frame::new(a, self.st.pal.accent));
-                // Below our own bar, if that is up there as well.
-                let top = if self.st.cfg.bar.edge == Edge::Top { 72.0 } else { 12.0 };
-                self.film_bar = snap::Hud::new(&self.gfx, &self.st.pal, &self.link, monitor, top, mic);
                 self.film_end = Some((Some(orders), whole));
                 self.st.film = Some(Film { clock: None, mic });
+                self.keep_out();
             }
             Filming::Began | Filming::Pause | Filming::Mic | Filming::NoMic => {
                 let (Some(film), now) = (&mut self.st.film, Instant::now()) else { return };
@@ -407,9 +405,6 @@ impl App {
                     }
                     _ => None,
                 };
-                if let (Some(b), Some(film)) = (&self.film_bar, &self.st.film) {
-                    b.set(film.clock, film.mic);
-                }
                 if let (Some(o), Some((Some(to), _))) = (order, &self.film_end) {
                     let _ = to.send(o);
                 }
@@ -418,12 +413,11 @@ impl App {
                 }
                 self.cancel(Tick::Second);
             }
-            Filming::Stop => self.end_film(false),
             Filming::Over(made) => {
                 self.film_end = None;
                 self.film_frame = None;
-                self.film_bar = None;
                 self.st.film = None;
+                self.keep_out();
                 self.cancel(Tick::Second);
                 match made {
                     Some(c) if self.st.cfg.feeds.clipboard => self.copied(c),
@@ -437,7 +431,6 @@ impl App {
     /// Stop recording. Without the last bytes the file is worth nothing, so before Smooth goes it has to `wait`.
     pub fn end_film(&mut self, wait: bool) {
         self.film_frame = None;
-        self.film_bar = None;
         if let Some((stop, done)) = &mut self.film_end {
             *stop = None;
             if wait {
@@ -445,13 +438,40 @@ impl App {
             }
         }
     }
+    /// Our own bar is in no recording, and not twice on the screen while something is chosen there. Even a game has to
+    /// let it come back for that.
+    fn keep_out(&mut self) {
+        let yes = self.st.snap.is_some() || self.st.film.is_some();
+        self.screens.iter().for_each(|s| crate::win::unseen(s.window(), yes));
+        self.look_around();
+    }
+    /// The window in which something is chosen is there, or gone again.
+    pub fn snapping(&mut self, window: Option<isize>) {
+        self.st.snap = window.map(|window| Snap { window, menu: Say::First, windows: false });
+        self.keep_out();
+        self.dirty |= topic::PILL;
+    }
+    pub fn say_snap(&mut self, s: Say) {
+        let Some(v) = &mut self.st.snap else { return };
+        match s {
+            Say::First | Say::Shot | Say::Film => (v.menu, v.windows) = (s, false),
+            Say::Area | Say::Window => v.windows = s == Say::Window,
+            _ => {}
+        }
+        snap::tell(v.window, s);
+        self.dirty |= topic::PILL;
+    }
     /// Take a screenshot.
     pub fn snap(&mut self) {
+        // The same keys again, and it is over.
+        if self.st.snap.is_some() {
+            return self.say_snap(Say::Close);
+        }
         // Our own panel should not be in the picture.
         let wait = if self.panel().is_some() { Duration::from_millis(350) } else { Duration::ZERO };
         self.close(false);
         self.drop_shot();
-        snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Take { wait, filming: self.st.film.is_some() });
+        snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Take { wait, bars: self.screens.iter().map(|s| s.window()).collect() });
     }
     pub fn draw_on(&mut self, path: String) {
         self.close(false);

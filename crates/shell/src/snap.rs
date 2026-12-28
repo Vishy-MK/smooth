@@ -1,21 +1,19 @@
 //! Taking a screenshot, and drawing on one. Each is a window of its own on a thread of its own, and both are
 //! gone completely afterwards. The screen stands still while a part of it is chosen, so what is moving can be caught.
-use crate::jobs::{self, keep_shot, Filming, Link, Msg};
+use crate::jobs::{self, keep_shot, Link, Msg};
 use crate::ui::g;
-use smooth_compose::{Align, Gfx, Painter, TextStyle};
+use smooth_compose::{Gfx, Painter};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::i18n::tr;
-use smooth_core::date::countdown;
-use smooth_core::snap::{Area, Canvas, Clock, Tool};
+use smooth_core::snap::{Area, Canvas, Tool};
 use smooth_core::{rect, Rect};
 use smooth_platform::film::Hear;
 use smooth_platform::image::{self, Pixels};
 use smooth_platform::util::{self, Monitor};
 use smooth_platform::wins;
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -25,8 +23,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Job {
-    /// Wait this long, then choose a part of the screen. While one recording is `filming`, there is no second one.
-    Take { wait: Duration, filming: bool },
+    /// Wait this long, then choose a part of the screen. These windows are ours and not to be seen twice.
+    Take { wait: Duration, bars: Vec<isize> },
     /// Draw on the picture in this file.
     Draw(String),
 }
@@ -36,74 +34,67 @@ enum Taken {
     Picture(Pixels),
     /// Record this part of a monitor. The picture is a small one of how it looks now.
     Film(isize, Area, Hear, Pixels),
-    /// End the recording that is going on.
-    Stop,
 }
 
 const CLASS: PCWSTR = w!("SmoothSnap");
 /// Posted to ourselves: the window lost the keyboard, or the screens changed.
 const OVER: u32 = WM_APP;
+/// Posted by the pill, with a `Say`.
+const SAY: u32 = WM_APP + 1;
 const COLOURS: [u32; 5] = [0xef4444, 0xfacc15, 0x3b82f6, 0xffffff, 0x111114];
 /// Height of the bar, and the room for its shadow.
 const BAR: f32 = 46.0;
 const ROOM: f32 = 18.0;
 
-/// What the bar offers.
+/// What the pill tells the window in which something is chosen.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Menu {
-    /// A screenshot, or a recording. If one is going on, it can be stopped here.
-    First { filming: bool },
+pub enum Say {
+    /// Back to the question what it is for.
+    First,
     Shot,
     Film,
-    Draw,
-    /// While it is being recorded.
-    Rec,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Press {
-    /// The time, which is no button.
-    Time,
-    Pause,
-    Mic,
-    Shot,
-    Back,
-    Region,
+    Area,
     Window,
     Full,
-    Film,
     Sound,
-    Stop,
+    Mic,
+    Close,
+}
+const SAYS: [Say; 9] = [Say::First, Say::Shot, Say::Film, Say::Area, Say::Window, Say::Full, Say::Sound, Say::Mic, Say::Close];
+pub fn tell(window: isize, s: Say) {
+    match s {
+        Say::Sound => _ = SOUND.fetch_xor(true, SeqCst),
+        Say::Mic => _ = MIC.fetch_xor(true, SeqCst),
+        _ => unsafe { _ = PostMessageW(Some(util::hwnd(window)), SAY, WPARAM(s as usize), LPARAM(0)) },
+    }
+}
+/// What the next recording listens to; as it was the last time.
+pub fn hear() -> Hear {
+    Hear { computer: SOUND.load(SeqCst), mic: MIC.load(SeqCst) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
     Tool(Tool),
     Colour(usize),
     Undo,
     Done,
     Close,
 }
-fn face(p: Press) -> (char, &'static str) {
+fn face(p: Press) -> char {
     match p {
-        Press::Time => (' ', ""),
-        Press::Pause => (g::PAUSE, ""),
-        Press::Mic => (g::MIC_OFF, tr("Microphone")),
-        Press::Shot => (g::PICTURE, tr("Screenshot")),
-        Press::Back => (g::BACK, ""),
-        Press::Region => (g::CROP, tr("Area")),
-        Press::Window => (g::FRAME, tr("Window")),
-        Press::Full => (g::FULL, tr("Full screen")),
-        Press::Film => (g::RECORD, tr("Record")),
-        Press::Sound => (g::VOLUME[3], tr("Sound")),
-        Press::Stop => (g::STOP, tr("Stop")),
-        Press::Tool(Tool::Pen) => (g::PEN, ""),
-        Press::Tool(Tool::Highlighter) => (g::MARKER, ""),
-        Press::Tool(Tool::Arrow) => (g::ARROW, ""),
-        Press::Tool(Tool::Blur) => (g::DROP, ""),
-        Press::Colour(_) => (' ', ""),
-        Press::Undo => (g::UNDO, ""),
-        Press::Done => (g::CHECK, ""),
-        Press::Close => (g::CLOSE, ""),
+        Press::Tool(Tool::Pen) => g::PEN,
+        Press::Tool(Tool::Highlighter) => g::MARKER,
+        Press::Tool(Tool::Arrow) => g::ARROW,
+        Press::Tool(Tool::Blur) => g::DROP,
+        Press::Colour(_) => ' ',
+        Press::Undo => g::UNDO,
+        Press::Done => g::CHECK,
+        Press::Close => g::CLOSE,
     }
 }
 
-/// The bar as three pictures: at rest, everything pointed at, everything chosen. Whatever it has to show is put
+/// The bar for drawing as three pictures: at rest, everything pointed at, everything chosen. Whatever it has to show is put
 /// together from those, so the thread of the window needs no fonts and no graphics device.
 struct Bar {
     w: i32,
@@ -112,44 +103,17 @@ struct Bar {
     hover: Pixels,
     lit: Pixels,
     keys: Vec<(Press, Area)>,
-    digits: Option<Digits>,
-}
-/// The signs of a time side by side, `each` as wide, and where the time begins.
-struct Digits {
-    strip: Pixels,
-    each: i32,
-    at: (i32, i32),
 }
 impl Bar {
-    fn new(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Bar> {
-        let list: Vec<Press> = match menu {
-            Menu::First { filming } => vec![Press::Shot, if filming { Press::Stop } else { Press::Film }, Press::Close],
-            Menu::Shot => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Close],
-            Menu::Film => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Sound, Press::Mic, Press::Close],
-            Menu::Rec => vec![Press::Time, Press::Pause, Press::Mic, Press::Stop],
-            Menu::Draw => {
-                let tools = [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Blur].map(Press::Tool);
-                tools.into_iter().chain((0..COLOURS.len()).map(Press::Colour)).chain([Press::Undo, Press::Close, Press::Done]).collect()
-            }
-        };
-        // Every digit is as wide as the widest, so that nothing wobbles.
-        let each = (gfx.shared.measure("0", 15.0, 600, None).0 * scale).ceil() as i32 + 1;
-        // Beside others the word would be too much.
-        let label = |p: Press| if menu == Menu::Rec { "" } else { face(p).1 };
+    fn new(gfx: &Gfx, c: &Palette, scale: f32) -> Result<Bar> {
+        let tools = [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Blur].map(Press::Tool);
+        let list = tools.into_iter().chain((0..COLOURS.len()).map(Press::Colour)).chain([Press::Undo, Press::Close, Press::Done]);
         let mut x = ROOM + 6.0;
         let cells: Vec<(Press, Rect)> = list
-            .into_iter()
             .map(|p| {
-                let label = label(p);
-                let w = match p {
-                    // The longest is 0:00:00.
-                    Press::Time => 32.0 + 6.0 * each as f32 / scale,
-                    Press::Colour(_) => 28.0,
-                    _ if label.is_empty() => 36.0,
-                    _ => gfx.shared.measure(label, 13.0, 600, None).0.ceil() + 46.0,
-                };
+                let w = if let Press::Colour(_) = p { 28.0 } else { 36.0 };
                 // A little air between groups.
-                if matches!(p, Press::Colour(0) | Press::Undo | Press::Sound) {
+                if matches!(p, Press::Colour(0) | Press::Undo) {
                     x += 8.0;
                 }
                 let r = rect(x, ROOM + (BAR - 34.0) / 2.0, w, 34.0);
@@ -171,26 +135,13 @@ impl Bar {
                     p.stroke(a, BAR / 2.0, 1.0, c.rim);
                 }
                 for (key, r) in &cells {
-                    cell(p, *key, *r, label(*key), fill, ink, if fill == c.accent { c.text } else { c.line }, fill == c.accent);
+                    cell(p, *key, *r, fill, ink, if fill == c.accent { c.text } else { c.line });
                 }
             })?;
             Ok(Pixels { w, h, bgra })
         };
         let px = |v: f32| (v * scale).round() as i32;
-        let digits = if menu == Menu::Rec {
-            let (w, h) = (each * 11, (BAR * scale) as i32);
-            let wide = each as f32 / scale;
-            let bgra = gfx.offscreen(w as u32, h as u32, scale, |p| {
-                for (i, s) in "0123456789:".char_indices() {
-                    p.text(&s.to_string(), rect(i as f32 * wide, 0.0, wide, BAR), TextStyle { size: 15.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
-                }
-            })?;
-            Some(Digits { strip: Pixels { w: w as u32, h: h as u32, bgra }, each, at: (px(cells[0].1.x + 30.0), px(ROOM)) })
-        } else {
-            None
-        };
         Ok(Bar {
-            digits,
             w: w as i32,
             h: h as i32,
             rest: paint(true, Color::BLACK.alpha(0.0), c.dim)?,
@@ -200,49 +151,26 @@ impl Bar {
         })
     }
 }
-#[allow(clippy::too_many_arguments)]
-fn cell(p: &mut Painter, key: Press, r: Rect, label: &str, fill: Color, ink: Color, ring: Color, on: bool) {
-    if key == Press::Time {
-        return p.fill(rect(r.x + 12.0, r.cy() - 5.0, 10.0, 10.0), 5.0, rgb(COLOURS[0]));
-    }
+fn cell(p: &mut Painter, key: Press, r: Rect, fill: Color, ink: Color, ring: Color) {
     if let Press::Colour(i) = key {
         p.fill(r.center(26.0, 26.0), 13.0, fill);
         p.fill(r.center(18.0, 18.0), 9.0, rgb(COLOURS[i]));
         return p.stroke(r.center(20.0, 20.0), 10.0, 1.0, ring);
     }
-    // These two say what they are now, and not what they do.
-    let glyph = match key {
-        Press::Pause if on => g::PLAY,
-        Press::Mic if on => g::MIC,
-        _ => face(key).0,
-    };
     p.fill(r, 17.0, fill);
-    if label.is_empty() {
-        return p.icon(glyph, r, 15.0, ink);
-    }
-    p.icon(glyph, rect(r.x + 12.0, r.y, 16.0, r.h), 14.0, ink);
-    p.text(label, rect(r.x + 34.0, r.y, r.w - 40.0, r.h), TextStyle { size: 13.0, weight: 600, align: Align::Left, color: ink, wrap: false });
+    p.icon(face(key), r, 15.0, ink);
 }
 
-/// What the bars look like, for `smooth --render`.
-pub fn picture(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Pixels> {
-    let b = Bar::new(gfx, c, scale, menu)?;
+/// What the bar for drawing looks like, for `smooth --render`.
+pub fn picture(gfx: &Gfx, c: &Palette, scale: f32) -> Result<Pixels> {
+    let b = Bar::new(gfx, c, scale)?;
     let d = Dib::new(b.w, b.h).ok_or(Error::from(E_FAIL))?;
     d.fill(d.all(), rgb(0x5a6a8a));
     d.blend(&Dib::of(&b.rest).ok_or(Error::from(E_FAIL))?, (0, 0), d.all());
-    let looks = match menu {
-        Menu::First { .. } => vec![(0, &b.hover)],
-        Menu::Shot | Menu::Film => vec![(1, &b.lit), (2, &b.hover)],
-        Menu::Draw => vec![(0, &b.lit), (1, &b.hover), (5, &b.lit)],
-        Menu::Rec => vec![(1, &b.hover), (2, &b.lit)],
-    };
-    for (n, from) in looks {
+    for (n, from) in [(0, &b.lit), (1, &b.hover), (5, &b.lit)] {
         if let (Some((_, a)), Some(from)) = (b.keys.get(n), Dib::of(from)) {
             d.blend(&from, (0, 0), *a);
         }
-    }
-    if let Some((t, strip)) = b.digits.as_ref().and_then(|t| Some((t, Dib::of(&t.strip)?))) {
-        write_time(&d, &strip, t.each, t.at, 754);
     }
     Ok(d.crop(d.all()))
 }
@@ -274,25 +202,26 @@ pub fn start(gfx: &Gfx, c: &Palette, link: &Link, job: Job) {
     let (Some(m), link, solid, accent) = (monitors.into_iter().find(|m| m.id == here), link.clone(), c.solid, c.accent) else {
         return BUSY.store(false, SeqCst);
     };
-    let menus = match job {
-        Job::Take { filming, .. } => vec![Menu::First { filming }, Menu::Shot, Menu::Film],
-        Job::Draw(_) => vec![Menu::Draw],
+    let bar = match job {
+        Job::Draw(_) => Bar::new(gfx, c, m.scale).map(Some),
+        _ => Ok(None),
     };
-    let Ok(bars) = menus.into_iter().map(|n| Bar::new(gfx, c, m.scale, n)).collect::<Result<Vec<_>>>() else {
+    let Ok(bar) = bar else {
         link.send(Msg::Shot(None));
         return BUSY.store(false, SeqCst);
     };
     util::thread("snap", move || {
         let before = wins::foreground();
-        let done = match job {
-            Job::Take { wait, .. } => {
+        let done = match (job, bar) {
+            (Job::Take { wait, bars }, _) => {
                 std::thread::sleep(wait);
-                take(&bars, &m, accent)
+                let done = take(&bars, &m, accent, &link);
+                link.send(Msg::Snap(None));
+                done
             }
-            Job::Draw(path) => draw(&bars[0], &m, solid, &path).map(|p| p.map(Taken::Picture)),
+            (Job::Draw(path), Some(bar)) => draw(&bar, &m, solid, &path).map(|p| p.map(Taken::Picture)),
+            _ => Ok(None),
         };
-        // A recording goes on right here, and should have nothing of this with it.
-        drop(bars);
         // The window is gone; the next one may come while this one is still being saved.
         BUSY.store(false, SeqCst);
         if before != 0 && done.is_ok() {
@@ -301,7 +230,6 @@ pub fn start(gfx: &Gfx, c: &Palette, link: &Link, job: Job) {
         match done {
             Ok(Some(Taken::Picture(p))) => keep_shot(&link, &p),
             Ok(Some(Taken::Film(monitor, area, sound, face))) => jobs::film(&link, monitor, area, sound, face),
-            Ok(Some(Taken::Stop)) => link.send(Msg::Film(Filming::Stop)),
             Ok(None) => {}
             Err(_) => link.send(Msg::Shot(None)),
         }
@@ -588,141 +516,6 @@ impl Drop for Frame {
     }
 }
 
-/// Put a time together from its signs.
-fn write_time(to: &Dib, strip: &Dib, each: i32, (mut x, y): (i32, i32), secs: i64) {
-    for s in countdown(secs).chars() {
-        let i = s.to_digit(10).unwrap_or(10) as i32;
-        // The colon needs only the middle of its place.
-        let side = if i == 10 { each / 4 } else { 0 };
-        let part = Area::new(i * each + side, 0, (i + 1) * each - side, strip.h);
-        to.blend(strip, (x - part.l, y), part);
-        x += part.w();
-    }
-}
-
-/// The bar at the top while something is recorded: the time, pause, microphone and stop. Like the frame it is not in the
-/// film. It belongs to the thread of the shell, and moves only when a second is over or the pointer is on it.
-pub struct Hud(HWND, Box<RefCell<Held>>);
-struct Held {
-    shown: Shown,
-    canvas: Dib,
-    strip: Dib,
-    each: i32,
-    text: (i32, i32),
-    scale: f32,
-    clock: Option<Clock>,
-    mic: bool,
-    link: Link,
-}
-impl Held {
-    fn paint(&mut self, h: HWND) {
-        self.canvas.bytes().fill(0);
-        let paused = self.clock.is_some_and(|c| c.paused());
-        self.shown.paint(&self.canvas, |k| k == Press::Pause && paused || k == Press::Mic && self.mic);
-        let time = self.clock.map_or(Duration::ZERO, |c| c.at(Instant::now()));
-        write_time(&self.canvas, &self.strip, self.each, self.text, time.as_secs() as i64);
-        let _ = show_layered(h, &self.canvas);
-        unsafe {
-            if self.clock.is_some() && !paused {
-                SetTimer(Some(h), 1, 1002 - time.subsec_millis(), None);
-            } else {
-                let _ = KillTimer(Some(h), 1);
-            }
-        }
-    }
-    /// `None` if it is nothing of ours.
-    fn message(&mut self, h: HWND, m: u32, l: LPARAM) -> Option<isize> {
-        let was = self.shown.over;
-        match m {
-            WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as isize),
-            // Beside the buttons it can be dragged away.
-            WM_NCHITTEST => {
-                let mut r = RECT::default();
-                unsafe { _ = GetWindowRect(h, &mut r) };
-                let at = (point(l).0 - r.left, point(l).1 - r.top);
-                return Some(match self.shown.key(at) {
-                    Some(k) if k != Press::Time => HTCLIENT as isize,
-                    _ if self.shown.has(at, self.scale) => HTCAPTION as isize,
-                    _ => HTTRANSPARENT as isize,
-                });
-            }
-            WM_NCLBUTTONDBLCLK => return Some(0),
-            WM_TIMER => self.paint(h),
-            WM_MOUSEMOVE => {
-                self.shown.over = self.shown.key(point(l));
-                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
-                unsafe { _ = TrackMouseEvent(&mut t) };
-            }
-            LEFT => (self.shown.over, self.shown.down) = (None, None),
-            WM_LBUTTONDOWN => self.shown.down = self.shown.key(point(l)),
-            WM_LBUTTONUP => {
-                let does = match self.shown.down.take().filter(|k| self.shown.key(point(l)) == Some(*k)) {
-                    Some(Press::Pause) => Filming::Pause,
-                    Some(Press::Mic) => Filming::Mic,
-                    Some(Press::Stop) => Filming::Stop,
-                    _ => return Some(0),
-                };
-                self.link.send(Msg::Film(does));
-            }
-            _ => return None,
-        }
-        if was != self.shown.over {
-            self.paint(h);
-        }
-        Some(0)
-    }
-}
-/// WM_MOUSELEAVE, which the `windows` crate keeps among the controls.
-const LEFT: u32 = 0x02A3;
-impl Hud {
-    /// `top` is how far down it is.
-    pub fn new(gfx: &Gfx, c: &Palette, link: &Link, monitor: isize, top: f32, mic: bool) -> Option<Hud> {
-        const NAME: PCWSTR = w!("SmoothFilm");
-        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-            unsafe {
-                // While it is busy with one message it may be sent another; those are not for us.
-                let held = (GetWindowLongPtrW(h, GWLP_USERDATA) as *const RefCell<Held>).as_ref();
-                match held.and_then(|x| x.try_borrow_mut().ok()).and_then(|mut x| x.message(h, m, l)) {
-                    Some(r) => LRESULT(r),
-                    None => DefWindowProcW(h, m, w, l),
-                }
-            }
-        }
-        let m = util::monitors().into_iter().find(|m| m.id == monitor)?;
-        let bar = Bar::new(gfx, c, m.scale, Menu::Rec).ok()?;
-        let digits = bar.digits.as_ref()?;
-        let held = Box::new(RefCell::new(Held {
-            shown: Shown::new(&bar, (0, 0))?,
-            canvas: Dib::new(bar.w, bar.h)?,
-            strip: Dib::of(&digits.strip)?,
-            each: digits.each,
-            text: digits.at,
-            scale: m.scale,
-            clock: None,
-            mic,
-            link: link.clone(),
-        }));
-        let h = layered(NAME, Some(proc), WINDOW_EX_STYLE(0), Area::new(0, 0, bar.w, bar.h).shift(m.x + (m.w - bar.w) / 2, m.y + ((top - ROOM) * m.scale) as i32))?;
-        let hud = Hud(h, held);
-        unsafe { SetWindowLongPtrW(h, GWLP_USERDATA, &*hud.1 as *const _ as isize) };
-        hud.1.borrow_mut().paint(h);
-        unsafe { _ = ShowWindow(h, SW_SHOWNOACTIVATE) };
-        Some(hud)
-    }
-    pub fn set(&self, clock: Option<Clock>, mic: bool) {
-        let mut held = self.1.borrow_mut();
-        (held.clock, held.mic) = (clock, mic);
-        held.paint(self.0);
-    }
-}
-impl Drop for Hud {
-    fn drop(&mut self) {
-        unsafe {
-            SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
-            let _ = DestroyWindow(self.0);
-        }
-    }
-}
 /// A window on top of everything that a recording does not see. None at all if that cannot be had.
 fn layered(name: PCWSTR, proc: WNDPROC, style: WINDOW_EX_STYLE, a: Area) -> Option<HWND> {
     unsafe {
@@ -744,20 +537,33 @@ fn show_layered(h: HWND, p: &Dib) -> Result<()> {
     unsafe { UpdateLayeredWindow(h, None, None, Some(&size), Some(p.dc), Some(&POINT::default()), COLORREF(0), Some(&how), ULW_ALPHA) }
 }
 
-/// Let the user choose a part of the screen. `None` if they changed their mind. The first bar asks what it is for, the
-/// others are for a screenshot and for a recording. Whoever drags at once wants a screenshot.
-fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
+/// Let the user choose a part of the screen. `None` if they changed their mind. What it is for they say in the pill, which
+/// stays on top of it. Whoever drags at once wants a screenshot.
+fn take(bars: &[isize], m: &Monitor, accent: Color, link: &Link) -> Result<Option<Taken>> {
     let [x0, y0, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|i| unsafe { GetSystemMetrics(i) });
     let here = |a: Area| Area::new(a.l - x0, a.t - y0, a.r - x0, a.b - y0).and(Area::new(0, 0, w, h));
     let gone = || Error::from(E_OUTOFMEMORY);
-    let (screen, mut dim, back) = (Dib::new(w, h).ok_or_else(gone)?, Dib::new(w, h).ok_or_else(gone)?, Dib::new(w, h).ok_or_else(gone)?);
-    unsafe {
-        let dc = GetDC(None);
-        let got = BitBlt(screen.dc, 0, 0, w, h, Some(dc), x0, y0, SRCCOPY | CAPTUREBLT);
-        ReleaseDC(None, dc);
-        got?;
+    let grab = || -> Result<Dib> {
+        let d = Dib::new(w, h).ok_or_else(gone)?;
+        unsafe {
+            let dc = GetDC(None);
+            let got = BitBlt(d.dc, 0, 0, w, h, Some(dc), x0, y0, SRCCOPY | CAPTUREBLT);
+            ReleaseDC(None, dc);
+            got.map(|_| d)
+        }
+    };
+    // The picture has our bar in it. What is shown has not, because the real one is above it and moves.
+    let screen = grab()?;
+    for b in bars {
+        crate::win::unseen(*b, true);
     }
-    dim.copy(&screen, dim.all());
+    unsafe {
+        let _ = DwmFlush();
+        let _ = DwmFlush();
+    }
+    let bare = grab()?;
+    let (mut dim, back) = (Dib::new(w, h).ok_or_else(gone)?, Dib::new(w, h).ok_or_else(gone)?);
+    dim.copy(&bare, dim.all());
     dim.bytes().iter_mut().for_each(|v| *v = (*v as u32 * 140 / 256) as u8);
     let windows: Vec<Area> = wins::frames().into_iter().map(here).filter(|a| !a.is_empty()).collect();
     let monitors = util::monitors();
@@ -765,8 +571,6 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
     let under = |p: (i32, i32)| windows.iter().find(|a| a.has(p)).copied();
     let screen_at = |p: (i32, i32)| screens.iter().find(|a| a.has(p)).copied();
     let mine = here(Area::new(m.x, m.y, m.x + m.w, m.y + m.h));
-    let show = |i: usize| Shown::new(&bars[i], (mine.l + (mine.w() - bars[i].w) / 2, mine.t + (20.0 * m.scale) as i32));
-    let mut shown = show(0).ok_or_else(gone)?;
     let line = Line::new(accent, m.scale).ok_or_else(gone)?;
 
     let win = Window::new(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, x0, y0, w, h)?;
@@ -782,54 +586,39 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
         let part = Area::new(a.l - all.l, a.t - all.t, a.r - all.l, a.b - all.t).film(all.w(), all.h());
         let p = screen.crop(Area::new(part.l + all.l, part.t + all.t, part.r + all.l, part.b + all.t));
         let k = (jobs::BIG as f32 / p.w.max(p.h) as f32).min(1.0);
-        Some(Taken::Film(m.id, part, Hear { computer: SOUND.load(SeqCst), mic: MIC.load(SeqCst) }, p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)))
+        Some(Taken::Film(m.id, part, hear(), p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)))
     };
     let mut from: Option<(i32, i32)> = None;
     let mut chosen = under(at);
     win.show();
+    link.send(Msg::Snap(Some(win.0 .0 as isize)));
     cursor(IDC_CROSS);
 
     let mut msg = MSG::default();
     while next(&mut msg) {
-        let was = (chosen, shown.over, from.is_some());
+        let was = chosen;
         match msg.message {
             WM_PAINT => {
                 win.paint(&back, |a| {
                     back.copy(&dim, a);
                     if let Some(c) = chosen {
-                        line.window(&back, &screen, c);
-                    }
-                    if from.is_none() {
-                        shown.paint(&back, |k| match k {
-                            Press::Region => !only_windows,
-                            Press::Window => only_windows,
-                            Press::Sound => SOUND.load(SeqCst),
-                            Press::Mic => MIC.load(SeqCst),
-                            _ => false,
-                        });
+                        line.window(&back, &bare, c);
                     }
                 });
                 continue;
             }
             WM_MOUSEMOVE => {
                 at = point(msg.lParam);
-                let on_bar = from.is_none() && shown.has(at, m.scale);
-                shown.over = if on_bar { shown.key(at) } else { None };
                 chosen = match from {
                     Some(f) if !only_windows => Area::dragged(f, at).map(|a| a.and(back.all())).or_else(|| under(f)),
-                    _ if on_bar => None,
                     _ => under(at),
                 };
-                cursor(if on_bar { IDC_ARROW } else { IDC_CROSS });
+                cursor(IDC_CROSS);
             }
             WM_LBUTTONDOWN => {
                 at = point(msg.lParam);
-                if shown.has(at, m.scale) {
-                    shown.down = shown.key(at);
-                } else {
-                    from = Some(at);
-                    unsafe { SetCapture(win.0) };
-                }
+                from = Some(at);
+                unsafe { SetCapture(win.0) };
             }
             WM_LBUTTONUP => {
                 at = point(msg.lParam);
@@ -840,24 +629,16 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                         return Ok(done(a, film));
                     }
                     chosen = None;
-                } else if let Some(k) = shown.down.take().filter(|k| shown.key(at) == Some(*k)) {
-                    let old = shown.area();
-                    match k {
-                        Press::Shot | Press::Film | Press::Back => {
-                            film = k == Press::Film;
-                            only_windows = false;
-                            shown = show([Press::Back, Press::Shot, Press::Film].iter().position(|x| *x == k).unwrap_or(0)).ok_or_else(gone)?;
-                            shown.over = shown.key(at);
-                        }
-                        Press::Full => return Ok(done(mine, film)),
-                        Press::Stop => return Ok(Some(Taken::Stop)),
-                        Press::Sound => _ = SOUND.fetch_xor(true, SeqCst),
-                        Press::Mic => _ = MIC.fetch_xor(true, SeqCst),
-                        k => only_windows = k == Press::Window,
-                    }
-                    win.again(old.with(shown.area()));
                 }
             }
+            SAY => match SAYS.get(msg.wParam.0) {
+                Some(Say::Full) => return Ok(done(mine, film)),
+                Some(Say::Close) => return Ok(None),
+                Some(Say::Area) => only_windows = false,
+                Some(Say::Window) => only_windows = true,
+                Some(s) => (film, only_windows) = (*s == Say::Film, false),
+                None => {}
+            },
             // On release, or whatever is below would get that and open a menu.
             WM_RBUTTONUP => return Ok(None),
             WM_KEYDOWN => match VIRTUAL_KEY(msg.wParam.0 as u16) {
@@ -870,11 +651,8 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                 DispatchMessageW(&msg);
             },
         }
-        if was.0 != chosen {
-            win.again(was.0.unwrap_or_default().with(chosen.unwrap_or_default()).and(back.all()));
-        }
-        if (was.1, was.2) != (shown.over, from.is_some()) {
-            win.again(shown.area());
+        if was != chosen {
+            win.again(was.unwrap_or_default().with(chosen.unwrap_or_default()).and(back.all()));
         }
     }
     Ok(None)
@@ -1006,12 +784,10 @@ mod tests {
     }
     /// `cargo test -p smooth-shell live -- --ignored --test-threads 1` shows both windows for a moment and works them
     /// with messages of its own. The pointer, the clipboard and the pictures of the user are left alone.
-    fn live<T>(job: impl FnOnce(&[Bar], &Monitor) -> Result<T>, script: impl FnOnce(&[Bar], &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
+    fn live<T>(job: impl FnOnce(&Gfx, &Monitor) -> Result<T>, script: Vec<(u32, usize, (i32, i32))>) -> T {
         let _queue = stage();
         let gfx = Gfx::new().unwrap();
         let m = util::monitors().remove(0);
-        let bars = [Menu::First { filming: false }, Menu::Shot, Menu::Film].map(|n| Bar::new(&gfx, &Palette::new(true, rgb(0x3b82f6), 0.6), m.scale, n).unwrap());
-        let script = script(&bars, &m);
         std::thread::spawn(move || unsafe {
             let h = (0..300).find_map(|_| {
                 std::thread::sleep(Duration::from_millis(10));
@@ -1022,51 +798,22 @@ mod tests {
                 let _ = PostMessageW(h, msg, WPARAM(key), LPARAM((y << 16 | x & 0xffff) as isize));
             }
         });
-        job(&bars, &m).unwrap()
+        job(&gfx, &m).unwrap()
     }
 
+    fn choose(script: Vec<(u32, usize, (i32, i32))>) -> Option<Taken> {
+        let (link, told) = Link::new(0);
+        let t = live(|_, m| take(&[], m, rgb(0x3b82f6), &link), script);
+        assert!(matches!(told.try_recv(), Ok(Msg::Snap(Some(h))) if h != 0), "the pill has to know whom to tell");
+        t
+    }
     #[test]
     #[ignore = "covers the screen for a moment"]
     fn live_area() {
-        let p = live(|b, m| take(b, m, rgb(0x3b82f6)), |_, _| vec![(WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (620, 480))]);
+        let p = choose(vec![(WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (620, 480))]);
         let Some(Taken::Picture(p)) = p else { panic!("no picture") };
         assert_eq!((p.w, p.h), (320, 180));
         assert!(p.bgra.iter().skip(3).step_by(4).all(|a| *a == 255));
-    }
-    #[test]
-    #[ignore = "shows the bar for a moment"]
-    fn live_bar() {
-        let _queue = stage();
-        let gfx = Gfx::new().unwrap();
-        let c = Palette::new(true, rgb(0x3b82f6), 0.6);
-        let m = util::monitors().remove(0);
-        let (link, told) = Link::new(0);
-        let bar = Bar::new(&gfx, &c, m.scale, Menu::Rec).unwrap();
-        let hud = Hud::new(&gfx, &c, &link, m.id, 12.0, false).unwrap();
-        let mut clock = Clock::start(Instant::now() - Duration::from_secs(83));
-        let now = Instant::now();
-        for i in 0..100 {
-            hud.set(Some(clock), i % 2 == 0);
-        }
-        println!("painted in {:?}", now.elapsed() / 100);
-        clock.pause(true, Instant::now());
-        hud.set(Some(clock), true);
-        let click = |k: Press| {
-            let r = bar.keys.iter().find(|x| x.0 == k).unwrap().1;
-            let l = LPARAM(((r.t + 9) << 16 | (r.l + 9)) as isize);
-            unsafe {
-                SendMessageW(hud.0, WM_LBUTTONDOWN, None, Some(l));
-                SendMessageW(hud.0, WM_LBUTTONUP, None, Some(l));
-            }
-            told.try_recv().ok()
-        };
-        assert!(matches!(click(Press::Pause), Some(Msg::Film(Filming::Pause))));
-        assert!(matches!(click(Press::Mic), Some(Msg::Film(Filming::Mic))));
-        assert!(matches!(click(Press::Stop), Some(Msg::Film(Filming::Stop))));
-        assert!(click(Press::Time).is_none());
-        let mut seen = 0;
-        unsafe { GetWindowDisplayAffinity(hud.0, &mut seen).unwrap() };
-        assert_eq!(seen, WDA_EXCLUDEFROMCAPTURE.0, "it would be in the film");
     }
     #[test]
     #[ignore = "shows a frame for a moment"]
@@ -1091,24 +838,19 @@ mod tests {
     #[test]
     #[ignore = "covers the screen for a moment"]
     fn live_menus() {
-        let click = |b: &Bar, m: &Monitor, k: Press| {
-            let r = b.keys.iter().find(|x| x.0 == k).unwrap().1;
-            let at = ((m.w - b.w) / 2 + r.l + 9, (20.0 * m.scale) as i32 + r.t + 9);
-            [(WM_LBUTTONDOWN, 0, at), (WM_LBUTTONUP, 0, at)]
-        };
-        let drag = [(WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (621, 481))];
-        let film = live(|b, m| take(b, m, rgb(0x3b82f6)), |b, m| [&click(&b[0], m, Press::Film)[..], &drag].concat());
+        let say = |s: Say| (SAY, s as usize, (0, 0));
+        assert!(SAYS.iter().enumerate().all(|(i, s)| *s as usize == i));
+        let film = choose(vec![say(Say::Film), (WM_LBUTTONDOWN, 0, (300, 300)), (WM_MOUSEMOVE, 0, (400, 380)), (WM_LBUTTONUP, 0, (621, 481))]);
         assert!(matches!(film, Some(Taken::Film(_, a, _, _)) if a == Area::new(300, 300, 620, 480)));
         // There and back again, and then a screenshot.
-        let shot = live(|b, m| take(b, m, rgb(0x3b82f6)), |b, m| {
-            [&click(&b[0], m, Press::Film)[..], &click(&b[2], m, Press::Back), &click(&b[0], m, Press::Shot), &click(&b[1], m, Press::Full)].concat()
-        });
+        let shot = choose(vec![say(Say::Film), say(Say::First), say(Say::Shot), say(Say::Full)]);
         assert!(matches!(shot, Some(Taken::Picture(p)) if p.w as i32 == util::monitors()[0].w));
+        assert!(choose(vec![say(Say::Close)]).is_none());
     }
     #[test]
     #[ignore = "covers the screen for a moment"]
     fn live_escape() {
-        assert!(live(|b, m| take(b, m, rgb(0x3b82f6)), |_, _| vec![(WM_KEYDOWN, VK_ESCAPE.0 as usize, (0, 0))]).is_none());
+        assert!(choose(vec![(WM_KEYDOWN, VK_ESCAPE.0 as usize, (0, 0))]).is_none());
     }
     #[test]
     #[ignore = "covers the screen for a moment"]
@@ -1120,7 +862,7 @@ mod tests {
         let (cx, cy) = (m.w / 2, m.h / 2 - 60);
         let script = vec![(WM_LBUTTONDOWN, 0, (cx - 50, cy)), (WM_MOUSEMOVE, 0, (cx + 50, cy)), (WM_LBUTTONUP, 0, (cx + 50, cy)), (WM_KEYDOWN, VK_RETURN.0 as usize, (0, 0))];
         let file = path.to_string_lossy().into_owned();
-        let p = live(|b, m| draw(&b[0], m, rgb(0x101014), &file), |_, _| script).unwrap();
+        let p = live(|g, m| draw(&Bar::new(g, &Palette::new(true, rgb(0x3b82f6), 0.6), m.scale)?, m, rgb(0x101014), &file), script).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!((p.w, p.h), (400, 300));
         assert!(p.bgra.as_chunks::<4>().0.iter().filter(|q| q[..3] == [0x44, 0x44, 0xef]).count() > 100);

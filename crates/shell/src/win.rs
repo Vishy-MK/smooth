@@ -367,6 +367,12 @@ pub fn visible(h: isize, on: bool) {
         let _ = ShowWindow(hwnd(h), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     }
 }
+/// Whether pictures and recordings of the screen do without this window.
+pub fn unseen(h: isize, yes: bool) {
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd(h), if yes { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+    }
+}
 pub fn raise(h: isize) {
     unsafe {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
