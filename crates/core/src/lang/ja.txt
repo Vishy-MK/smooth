@@ -350,6 +350,7 @@ Window = ウィンドウ
 Full screen = 全画面
 Record = 録画
 Recording = 録画
+Microphone = マイク
 Stop = 停止
 Screenshots without the Snipping Tool, also with Print Screen = Snipping Tool を使わずに撮影。Print Screen でも可
 The pill shows the volume instead of the Windows bubble = Windowsの表示の代わりにピルに音量を表示します

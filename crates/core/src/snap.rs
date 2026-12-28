@@ -1,5 +1,30 @@
 //! Screenshots: what is being pointed at, and drawing on the picture afterwards.
 
+use std::time::{Duration, Instant};
+
+/// How long a recording is by now. It stands still while that is paused.
+#[derive(Clone, Copy, Debug)]
+pub struct Clock {
+    before: Duration,
+    since: Option<Instant>,
+}
+impl Clock {
+    pub fn start(now: Instant) -> Self {
+        Self { before: Duration::ZERO, since: Some(now) }
+    }
+    pub fn at(&self, now: Instant) -> Duration {
+        self.before + self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s))
+    }
+    pub fn paused(&self) -> bool {
+        self.since.is_none()
+    }
+    pub fn pause(&mut self, yes: bool, now: Instant) {
+        if yes != self.paused() {
+            *self = Self { before: self.at(now), since: (!yes).then_some(now) };
+        }
+    }
+}
+
 /// A box of pixels; `r` and `b` are just outside.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Area {
@@ -53,6 +78,9 @@ impl Area {
         };
         let ((l, r), (t, b)) = (side(self.l, self.r, w), side(self.t, self.b, h));
         Self::new(l, t, r, b)
+    }
+    pub fn shift(self, x: i32, y: i32) -> Self {
+        Self::new(self.l + x, self.t + y, self.r + x, self.b + y)
     }
     /// What was dragged from one point to another; `None` while it is still a click.
     pub fn dragged(a: (i32, i32), b: (i32, i32)) -> Option<Self> {
@@ -273,6 +301,18 @@ impl Canvas {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_clock_leaves_out_the_pauses() {
+        let t = Instant::now();
+        let s = |n| t + Duration::from_secs(n);
+        let mut c = Clock::start(t);
+        c.pause(true, s(5));
+        c.pause(true, s(7));
+        assert!(c.paused() && c.at(s(60)) == Duration::from_secs(5));
+        c.pause(false, s(60));
+        c.pause(false, s(61));
+        assert!(!c.paused() && c.at(s(63)) == Duration::from_secs(8));
+    }
     #[test]
     fn films() {
         for (from, to) in [

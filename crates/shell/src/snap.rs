@@ -5,14 +5,17 @@ use crate::ui::g;
 use smooth_compose::{Align, Gfx, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::i18n::tr;
-use smooth_core::snap::{Area, Canvas, Tool};
+use smooth_core::date::countdown;
+use smooth_core::snap::{Area, Canvas, Clock, Tool};
 use smooth_core::{rect, Rect};
+use smooth_platform::film::Hear;
 use smooth_platform::image::{self, Pixels};
 use smooth_platform::util::{self, Monitor};
 use smooth_platform::wins;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -31,8 +34,8 @@ pub enum Job {
 /// What came of choosing.
 enum Taken {
     Picture(Pixels),
-    /// Record this part of a monitor, with sound or without. The picture is a small one of how it looks now.
-    Film(isize, Area, bool, Pixels),
+    /// Record this part of a monitor. The picture is a small one of how it looks now.
+    Film(isize, Area, Hear, Pixels),
     /// End the recording that is going on.
     Stop,
 }
@@ -53,9 +56,15 @@ pub enum Menu {
     Shot,
     Film,
     Draw,
+    /// While it is being recorded.
+    Rec,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Press {
+    /// The time, which is no button.
+    Time,
+    Pause,
+    Mic,
     Shot,
     Back,
     Region,
@@ -72,6 +81,9 @@ enum Press {
 }
 fn face(p: Press) -> (char, &'static str) {
     match p {
+        Press::Time => (' ', ""),
+        Press::Pause => (g::PAUSE, ""),
+        Press::Mic => (g::MIC_OFF, tr("Microphone")),
         Press::Shot => (g::PICTURE, tr("Screenshot")),
         Press::Back => (g::BACK, ""),
         Press::Region => (g::CROP, tr("Area")),
@@ -100,24 +112,38 @@ struct Bar {
     hover: Pixels,
     lit: Pixels,
     keys: Vec<(Press, Area)>,
+    digits: Option<Digits>,
+}
+/// The signs of a time side by side, `each` as wide, and where the time begins.
+struct Digits {
+    strip: Pixels,
+    each: i32,
+    at: (i32, i32),
 }
 impl Bar {
     fn new(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Bar> {
         let list: Vec<Press> = match menu {
             Menu::First { filming } => vec![Press::Shot, if filming { Press::Stop } else { Press::Film }, Press::Close],
             Menu::Shot => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Close],
-            Menu::Film => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Sound, Press::Close],
+            Menu::Film => vec![Press::Back, Press::Region, Press::Window, Press::Full, Press::Sound, Press::Mic, Press::Close],
+            Menu::Rec => vec![Press::Time, Press::Pause, Press::Mic, Press::Stop],
             Menu::Draw => {
                 let tools = [Tool::Pen, Tool::Highlighter, Tool::Arrow, Tool::Blur].map(Press::Tool);
                 tools.into_iter().chain((0..COLOURS.len()).map(Press::Colour)).chain([Press::Undo, Press::Close, Press::Done]).collect()
             }
         };
+        // Every digit is as wide as the widest, so that nothing wobbles.
+        let each = (gfx.shared.measure("0", 15.0, 600, None).0 * scale).ceil() as i32 + 1;
+        // Beside others the word would be too much.
+        let label = |p: Press| if menu == Menu::Rec { "" } else { face(p).1 };
         let mut x = ROOM + 6.0;
         let cells: Vec<(Press, Rect)> = list
             .into_iter()
             .map(|p| {
-                let label = face(p).1;
+                let label = label(p);
                 let w = match p {
+                    // The longest is 0:00:00.
+                    Press::Time => 32.0 + 6.0 * each as f32 / scale,
                     Press::Colour(_) => 28.0,
                     _ if label.is_empty() => 36.0,
                     _ => gfx.shared.measure(label, 13.0, 600, None).0.ceil() + 46.0,
@@ -145,13 +171,26 @@ impl Bar {
                     p.stroke(a, BAR / 2.0, 1.0, c.rim);
                 }
                 for (key, r) in &cells {
-                    cell(p, *key, *r, fill, ink, if fill == c.accent { c.text } else { c.line });
+                    cell(p, *key, *r, label(*key), fill, ink, if fill == c.accent { c.text } else { c.line }, fill == c.accent);
                 }
             })?;
             Ok(Pixels { w, h, bgra })
         };
         let px = |v: f32| (v * scale).round() as i32;
+        let digits = if menu == Menu::Rec {
+            let (w, h) = (each * 11, (BAR * scale) as i32);
+            let wide = each as f32 / scale;
+            let bgra = gfx.offscreen(w as u32, h as u32, scale, |p| {
+                for (i, s) in "0123456789:".char_indices() {
+                    p.text(&s.to_string(), rect(i as f32 * wide, 0.0, wide, BAR), TextStyle { size: 15.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
+                }
+            })?;
+            Some(Digits { strip: Pixels { w: w as u32, h: h as u32, bgra }, each, at: (px(cells[0].1.x + 30.0), px(ROOM)) })
+        } else {
+            None
+        };
         Ok(Bar {
+            digits,
             w: w as i32,
             h: h as i32,
             rest: paint(true, Color::BLACK.alpha(0.0), c.dim)?,
@@ -161,13 +200,22 @@ impl Bar {
         })
     }
 }
-fn cell(p: &mut Painter, key: Press, r: Rect, fill: Color, ink: Color, ring: Color) {
+#[allow(clippy::too_many_arguments)]
+fn cell(p: &mut Painter, key: Press, r: Rect, label: &str, fill: Color, ink: Color, ring: Color, on: bool) {
+    if key == Press::Time {
+        return p.fill(rect(r.x + 12.0, r.cy() - 5.0, 10.0, 10.0), 5.0, rgb(COLOURS[0]));
+    }
     if let Press::Colour(i) = key {
         p.fill(r.center(26.0, 26.0), 13.0, fill);
         p.fill(r.center(18.0, 18.0), 9.0, rgb(COLOURS[i]));
         return p.stroke(r.center(20.0, 20.0), 10.0, 1.0, ring);
     }
-    let (glyph, label) = face(key);
+    // These two say what they are now, and not what they do.
+    let glyph = match key {
+        Press::Pause if on => g::PLAY,
+        Press::Mic if on => g::MIC,
+        _ => face(key).0,
+    };
     p.fill(r, 17.0, fill);
     if label.is_empty() {
         return p.icon(glyph, r, 15.0, ink);
@@ -186,11 +234,15 @@ pub fn picture(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Pixels>
         Menu::First { .. } => vec![(0, &b.hover)],
         Menu::Shot | Menu::Film => vec![(1, &b.lit), (2, &b.hover)],
         Menu::Draw => vec![(0, &b.lit), (1, &b.hover), (5, &b.lit)],
+        Menu::Rec => vec![(1, &b.hover), (2, &b.lit)],
     };
     for (n, from) in looks {
         if let (Some((_, a)), Some(from)) = (b.keys.get(n), Dib::of(from)) {
             d.blend(&from, (0, 0), *a);
         }
+    }
+    if let Some((t, strip)) = b.digits.as_ref().and_then(|t| Some((t, Dib::of(&t.strip)?))) {
+        write_time(&d, &strip, t.each, t.at, 754);
     }
     Ok(d.crop(d.all()))
 }
@@ -209,6 +261,7 @@ pub fn box_picture(c: &Palette, scale: f32) -> Result<Pixels> {
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// Whether a recording gets what the computer plays; as it was the last time.
 static SOUND: AtomicBool = AtomicBool::new(false);
+static MIC: AtomicBool = AtomicBool::new(false);
 
 /// Begin, on a thread of its own. Does nothing while another one is open.
 pub fn start(gfx: &Gfx, c: &Palette, link: &Link, job: Job) {
@@ -343,31 +396,33 @@ fn info(w: i32, h: i32) -> BITMAPINFO {
 }
 
 /// The bar where it is shown, and what the pointer does with it.
-struct Shown<'a> {
-    bar: &'a Bar,
+struct Shown {
+    w: i32,
+    h: i32,
+    keys: Vec<(Press, Area)>,
     looks: [Dib; 3],
     at: (i32, i32),
     over: Option<Press>,
     down: Option<Press>,
 }
-impl<'a> Shown<'a> {
-    fn new(bar: &'a Bar, at: (i32, i32)) -> Option<Self> {
-        Some(Self { bar, looks: [Dib::of(&bar.rest)?, Dib::of(&bar.hover)?, Dib::of(&bar.lit)?], at, over: None, down: None })
+impl Shown {
+    fn new(bar: &Bar, at: (i32, i32)) -> Option<Self> {
+        Some(Self { w: bar.w, h: bar.h, keys: bar.keys.clone(), looks: [Dib::of(&bar.rest)?, Dib::of(&bar.hover)?, Dib::of(&bar.lit)?], at, over: None, down: None })
     }
     fn area(&self) -> Area {
-        Area::new(self.at.0, self.at.1, self.at.0 + self.bar.w, self.at.1 + self.bar.h)
+        Area::new(self.at.0, self.at.1, self.at.0 + self.w, self.at.1 + self.h)
     }
     /// Is the pointer on it, whatever is there?
     fn has(&self, p: (i32, i32), scale: f32) -> bool {
         self.area().grow(-(ROOM * scale) as i32).has(p)
     }
     fn key(&self, p: (i32, i32)) -> Option<Press> {
-        self.bar.keys.iter().find(|k| k.1.has((p.0 - self.at.0, p.1 - self.at.1))).map(|k| k.0)
+        self.keys.iter().find(|k| k.1.has((p.0 - self.at.0, p.1 - self.at.1))).map(|k| k.0)
     }
     fn paint(&self, to: &Dib, lit: impl Fn(Press) -> bool) {
         let [rest, hover, chosen] = &self.looks;
         to.blend(rest, self.at, rest.all());
-        for (k, a) in &self.bar.keys {
+        for (k, a) in &self.keys {
             if lit(*k) {
                 to.blend(chosen, self.at, *a);
             } else if self.over == Some(*k) {
@@ -519,19 +574,10 @@ impl Frame {
         line.draw(&p, p.all());
         // What GDI filled has no alpha yet.
         p.bytes().as_chunks_mut::<4>().0.iter_mut().filter(|q| q[3] == 0 && **q != [0; 4]).for_each(|q| q[3] = 255);
-        unsafe {
-            let hi = GetModuleHandleW(None).ok()?;
-            // The second time it is there already.
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: hi.into(), lpszClassName: NAME, ..Default::default() });
-            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            let f = Frame(CreateWindowExW(style, NAME, None, WS_POPUP, o.l, o.t, o.w(), o.h(), None, None, Some(hi.into()), None).ok()?);
-            // Rather none at all than one in the film.
-            SetWindowDisplayAffinity(f.0, WDA_EXCLUDEFROMCAPTURE).ok()?;
-            let (size, how) = (SIZE { cx: o.w(), cy: o.h() }, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() });
-            UpdateLayeredWindow(f.0, None, None, Some(&size), Some(p.dc), Some(&POINT::default()), COLORREF(0), Some(&how), ULW_ALPHA).ok()?;
-            let _ = ShowWindow(f.0, SW_SHOWNOACTIVATE);
-            Some(f)
-        }
+        let f = Frame(layered(NAME, Some(plain), WS_EX_TRANSPARENT, o)?);
+        show_layered(f.0, &p).ok()?;
+        unsafe { _ = ShowWindow(f.0, SW_SHOWNOACTIVATE) };
+        Some(f)
     }
 }
 impl Drop for Frame {
@@ -540,6 +586,162 @@ impl Drop for Frame {
             let _ = DestroyWindow(self.0);
         }
     }
+}
+
+/// Put a time together from its signs.
+fn write_time(to: &Dib, strip: &Dib, each: i32, (mut x, y): (i32, i32), secs: i64) {
+    for s in countdown(secs).chars() {
+        let i = s.to_digit(10).unwrap_or(10) as i32;
+        // The colon needs only the middle of its place.
+        let side = if i == 10 { each / 4 } else { 0 };
+        let part = Area::new(i * each + side, 0, (i + 1) * each - side, strip.h);
+        to.blend(strip, (x - part.l, y), part);
+        x += part.w();
+    }
+}
+
+/// The bar at the top while something is recorded: the time, pause, microphone and stop. Like the frame it is not in the
+/// film. It belongs to the thread of the shell, and moves only when a second is over or the pointer is on it.
+pub struct Hud(HWND, Box<RefCell<Held>>);
+struct Held {
+    shown: Shown,
+    canvas: Dib,
+    strip: Dib,
+    each: i32,
+    text: (i32, i32),
+    scale: f32,
+    clock: Option<Clock>,
+    mic: bool,
+    link: Link,
+}
+impl Held {
+    fn paint(&mut self, h: HWND) {
+        self.canvas.bytes().fill(0);
+        let paused = self.clock.is_some_and(|c| c.paused());
+        self.shown.paint(&self.canvas, |k| k == Press::Pause && paused || k == Press::Mic && self.mic);
+        let time = self.clock.map_or(Duration::ZERO, |c| c.at(Instant::now()));
+        write_time(&self.canvas, &self.strip, self.each, self.text, time.as_secs() as i64);
+        let _ = show_layered(h, &self.canvas);
+        unsafe {
+            if self.clock.is_some() && !paused {
+                SetTimer(Some(h), 1, 1002 - time.subsec_millis(), None);
+            } else {
+                let _ = KillTimer(Some(h), 1);
+            }
+        }
+    }
+    /// `None` if it is nothing of ours.
+    fn message(&mut self, h: HWND, m: u32, l: LPARAM) -> Option<isize> {
+        let was = self.shown.over;
+        match m {
+            WM_MOUSEACTIVATE => return Some(MA_NOACTIVATE as isize),
+            // Beside the buttons it can be dragged away.
+            WM_NCHITTEST => {
+                let mut r = RECT::default();
+                unsafe { _ = GetWindowRect(h, &mut r) };
+                let at = (point(l).0 - r.left, point(l).1 - r.top);
+                return Some(match self.shown.key(at) {
+                    Some(k) if k != Press::Time => HTCLIENT as isize,
+                    _ if self.shown.has(at, self.scale) => HTCAPTION as isize,
+                    _ => HTTRANSPARENT as isize,
+                });
+            }
+            WM_NCLBUTTONDBLCLK => return Some(0),
+            WM_TIMER => self.paint(h),
+            WM_MOUSEMOVE => {
+                self.shown.over = self.shown.key(point(l));
+                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                unsafe { _ = TrackMouseEvent(&mut t) };
+            }
+            LEFT => (self.shown.over, self.shown.down) = (None, None),
+            WM_LBUTTONDOWN => self.shown.down = self.shown.key(point(l)),
+            WM_LBUTTONUP => {
+                let does = match self.shown.down.take().filter(|k| self.shown.key(point(l)) == Some(*k)) {
+                    Some(Press::Pause) => Filming::Pause,
+                    Some(Press::Mic) => Filming::Mic,
+                    Some(Press::Stop) => Filming::Stop,
+                    _ => return Some(0),
+                };
+                self.link.send(Msg::Film(does));
+            }
+            _ => return None,
+        }
+        if was != self.shown.over {
+            self.paint(h);
+        }
+        Some(0)
+    }
+}
+/// WM_MOUSELEAVE, which the `windows` crate keeps among the controls.
+const LEFT: u32 = 0x02A3;
+impl Hud {
+    /// `top` is how far down it is.
+    pub fn new(gfx: &Gfx, c: &Palette, link: &Link, monitor: isize, top: f32, mic: bool) -> Option<Hud> {
+        const NAME: PCWSTR = w!("SmoothFilm");
+        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe {
+                // While it is busy with one message it may be sent another; those are not for us.
+                let held = (GetWindowLongPtrW(h, GWLP_USERDATA) as *const RefCell<Held>).as_ref();
+                match held.and_then(|x| x.try_borrow_mut().ok()).and_then(|mut x| x.message(h, m, l)) {
+                    Some(r) => LRESULT(r),
+                    None => DefWindowProcW(h, m, w, l),
+                }
+            }
+        }
+        let m = util::monitors().into_iter().find(|m| m.id == monitor)?;
+        let bar = Bar::new(gfx, c, m.scale, Menu::Rec).ok()?;
+        let digits = bar.digits.as_ref()?;
+        let held = Box::new(RefCell::new(Held {
+            shown: Shown::new(&bar, (0, 0))?,
+            canvas: Dib::new(bar.w, bar.h)?,
+            strip: Dib::of(&digits.strip)?,
+            each: digits.each,
+            text: digits.at,
+            scale: m.scale,
+            clock: None,
+            mic,
+            link: link.clone(),
+        }));
+        let h = layered(NAME, Some(proc), WINDOW_EX_STYLE(0), Area::new(0, 0, bar.w, bar.h).shift(m.x + (m.w - bar.w) / 2, m.y + ((top - ROOM) * m.scale) as i32))?;
+        let hud = Hud(h, held);
+        unsafe { SetWindowLongPtrW(h, GWLP_USERDATA, &*hud.1 as *const _ as isize) };
+        hud.1.borrow_mut().paint(h);
+        unsafe { _ = ShowWindow(h, SW_SHOWNOACTIVATE) };
+        Some(hud)
+    }
+    pub fn set(&self, clock: Option<Clock>, mic: bool) {
+        let mut held = self.1.borrow_mut();
+        (held.clock, held.mic) = (clock, mic);
+        held.paint(self.0);
+    }
+}
+impl Drop for Hud {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.0, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+/// A window on top of everything that a recording does not see. None at all if that cannot be had.
+fn layered(name: PCWSTR, proc: WNDPROC, style: WINDOW_EX_STYLE, a: Area) -> Option<HWND> {
+    unsafe {
+        let hi = GetModuleHandleW(None).ok()?;
+        // The second time it is there already.
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: hi.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
+        let style = style | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+        let h = CreateWindowExW(style, name, &HSTRING::from(tr("Recording")), WS_POPUP, a.l, a.t, a.w(), a.h(), None, None, Some(hi.into()), None).ok()?;
+        if SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_err() {
+            let _ = DestroyWindow(h);
+            return None;
+        }
+        Some(h)
+    }
+}
+/// Give such a window its picture.
+fn show_layered(h: HWND, p: &Dib) -> Result<()> {
+    let (size, how) = (SIZE { cx: p.w, cy: p.h }, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() });
+    unsafe { UpdateLayeredWindow(h, None, None, Some(&size), Some(p.dc), Some(&POINT::default()), COLORREF(0), Some(&how), ULW_ALPHA) }
 }
 
 /// Let the user choose a part of the screen. `None` if they changed their mind. The first bar asks what it is for, the
@@ -580,7 +782,7 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
         let part = Area::new(a.l - all.l, a.t - all.t, a.r - all.l, a.b - all.t).film(all.w(), all.h());
         let p = screen.crop(Area::new(part.l + all.l, part.t + all.t, part.r + all.l, part.b + all.t));
         let k = (jobs::BIG as f32 / p.w.max(p.h) as f32).min(1.0);
-        Some(Taken::Film(m.id, part, SOUND.load(SeqCst), p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)))
+        Some(Taken::Film(m.id, part, Hear { computer: SOUND.load(SeqCst), mic: MIC.load(SeqCst) }, p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)))
     };
     let mut from: Option<(i32, i32)> = None;
     let mut chosen = under(at);
@@ -602,6 +804,7 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                             Press::Region => !only_windows,
                             Press::Window => only_windows,
                             Press::Sound => SOUND.load(SeqCst),
+                            Press::Mic => MIC.load(SeqCst),
                             _ => false,
                         });
                     }
@@ -649,6 +852,7 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                         Press::Full => return Ok(done(mine, film)),
                         Press::Stop => return Ok(Some(Taken::Stop)),
                         Press::Sound => _ = SOUND.fetch_xor(true, SeqCst),
+                        Press::Mic => _ = MIC.fetch_xor(true, SeqCst),
                         k => only_windows = k == Press::Window,
                     }
                     win.again(old.with(shown.area()));
@@ -790,16 +994,20 @@ mod tests {
     use super::*;
     use windows::Win32::System::WinRT::*;
 
-    /// `cargo test -p smooth-shell live -- --ignored --test-threads 1` shows both windows for a moment and works them
-    /// with messages of its own. The pointer, the clipboard and the pictures of the user are left alone.
-    fn live<T>(job: impl FnOnce(&[Bar], &Monitor) -> Result<T>, script: impl FnOnce(&[Bar], &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
+    /// What drawing needs on a thread.
+    fn stage() -> windows::System::DispatcherQueueController {
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
-        let _queue = unsafe {
+        unsafe {
             // The shell has one thread for this that stays. Here they come and go, and what is kept for the next must not go with them.
             let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
             CreateDispatcherQueueController(queue).unwrap()
-        };
+        }
+    }
+    /// `cargo test -p smooth-shell live -- --ignored --test-threads 1` shows both windows for a moment and works them
+    /// with messages of its own. The pointer, the clipboard and the pictures of the user are left alone.
+    fn live<T>(job: impl FnOnce(&[Bar], &Monitor) -> Result<T>, script: impl FnOnce(&[Bar], &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
+        let _queue = stage();
         let gfx = Gfx::new().unwrap();
         let m = util::monitors().remove(0);
         let bars = [Menu::First { filming: false }, Menu::Shot, Menu::Film].map(|n| Bar::new(&gfx, &Palette::new(true, rgb(0x3b82f6), 0.6), m.scale, n).unwrap());
@@ -824,6 +1032,41 @@ mod tests {
         let Some(Taken::Picture(p)) = p else { panic!("no picture") };
         assert_eq!((p.w, p.h), (320, 180));
         assert!(p.bgra.iter().skip(3).step_by(4).all(|a| *a == 255));
+    }
+    #[test]
+    #[ignore = "shows the bar for a moment"]
+    fn live_bar() {
+        let _queue = stage();
+        let gfx = Gfx::new().unwrap();
+        let c = Palette::new(true, rgb(0x3b82f6), 0.6);
+        let m = util::monitors().remove(0);
+        let (link, told) = Link::new(0);
+        let bar = Bar::new(&gfx, &c, m.scale, Menu::Rec).unwrap();
+        let hud = Hud::new(&gfx, &c, &link, m.id, 12.0, false).unwrap();
+        let mut clock = Clock::start(Instant::now() - Duration::from_secs(83));
+        let now = Instant::now();
+        for i in 0..100 {
+            hud.set(Some(clock), i % 2 == 0);
+        }
+        println!("painted in {:?}", now.elapsed() / 100);
+        clock.pause(true, Instant::now());
+        hud.set(Some(clock), true);
+        let click = |k: Press| {
+            let r = bar.keys.iter().find(|x| x.0 == k).unwrap().1;
+            let l = LPARAM(((r.t + 9) << 16 | (r.l + 9)) as isize);
+            unsafe {
+                SendMessageW(hud.0, WM_LBUTTONDOWN, None, Some(l));
+                SendMessageW(hud.0, WM_LBUTTONUP, None, Some(l));
+            }
+            told.try_recv().ok()
+        };
+        assert!(matches!(click(Press::Pause), Some(Msg::Film(Filming::Pause))));
+        assert!(matches!(click(Press::Mic), Some(Msg::Film(Filming::Mic))));
+        assert!(matches!(click(Press::Stop), Some(Msg::Film(Filming::Stop))));
+        assert!(click(Press::Time).is_none());
+        let mut seen = 0;
+        unsafe { GetWindowDisplayAffinity(hud.0, &mut seen).unwrap() };
+        assert_eq!(seen, WDA_EXCLUDEFROMCAPTURE.0, "it would be in the film");
     }
     #[test]
     #[ignore = "shows a frame for a moment"]

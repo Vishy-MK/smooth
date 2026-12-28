@@ -223,9 +223,10 @@ pub struct App {
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What ends the recording that is going on, and what tells that its file is whole.
-    pub film_end: Option<(Option<Sender<()>>, Receiver<()>)>,
-    /// Around what is being recorded.
+    pub film_end: Option<(Option<Sender<os::film::Order>>, Receiver<()>)>,
+    /// Around what is being recorded, and the bar above.
     pub film_frame: Option<crate::snap::Frame>,
+    pub film_bar: Option<crate::snap::Hud>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -330,6 +331,7 @@ impl App {
             sketch: None,
             film_end: None,
             film_frame: None,
+            film_bar: None,
             taking: None,
             reveal: false,
             apps_at: None,
@@ -525,8 +527,8 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
-        if let Some(since) = self.st.film.and_then(|f| f.since).filter(|_| self.visible) {
-            self.after(Tick::Second, 1002 - since.elapsed().subsec_millis() as u64);
+        if let Some(c) = self.st.film.and_then(|f| f.clock).filter(|c| self.visible && !c.paused()) {
+            self.after(Tick::Second, 1002 - c.at(Instant::now()).subsec_millis() as u64);
         }
         // When does what the pill shows run out?
         let now = Instant::now();

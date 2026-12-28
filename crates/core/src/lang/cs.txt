@@ -348,6 +348,7 @@ Window = Okno
 Full screen = Celá obrazovka
 Record = Nahrát
 Recording = Nahrávka
+Microphone = Mikrofon
 Stop = Zastavit
 Screenshots without the Snipping Tool, also with Print Screen = Snímky obrazovky bez Nástroje Výstřižky, také klávesou Print Screen
 The pill shows the volume instead of the Windows bubble = Hlasitost ukazuje pilulka místo bubliny Windows

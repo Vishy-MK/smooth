@@ -1,5 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
+use smooth_core::snap::Clock;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
@@ -333,8 +334,9 @@ pub struct Shot {
 /// A recording that is going on.
 #[derive(Clone, Copy)]
 pub struct Film {
-    /// Since when, once there is a first picture.
-    pub since: Option<Instant>,
+    /// How long it is, once there is a first picture.
+    pub clock: Option<Clock>,
+    pub mic: bool,
 }
 
 /// What the pill is showing while closed; the first that applies.

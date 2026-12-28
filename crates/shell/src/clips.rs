@@ -12,6 +12,9 @@ use crate::ui::Ui;
 use crate::views::{clips, topic};
 use crate::{snap, win};
 use smooth_compose::Bitmap;
+use smooth_core::config::Edge;
+use smooth_core::snap::Clock;
+use smooth_platform::film::Order;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -375,16 +378,51 @@ impl App {
     }
     pub fn filming(&mut self, f: Filming) {
         match f {
-            Filming::On(stop, done, part) => {
+            Filming::On { orders, whole, monitor, part, mic } => {
                 self.film_frame = part.and_then(|a| snap::Frame::new(a, self.st.pal.accent));
-                self.film_end = Some((Some(stop), done));
-                self.st.film = Some(Film { since: None });
+                // Below our own bar, if that is up there as well.
+                let top = if self.st.cfg.bar.edge == Edge::Top { 72.0 } else { 12.0 };
+                self.film_bar = snap::Hud::new(&self.gfx, &self.st.pal, &self.link, monitor, top, mic);
+                self.film_end = Some((Some(orders), whole));
+                self.st.film = Some(Film { clock: None, mic });
             }
-            Filming::Began => self.st.film = Some(Film { since: Some(Instant::now()) }),
+            Filming::Began | Filming::Pause | Filming::Mic | Filming::NoMic => {
+                let (Some(film), now) = (&mut self.st.film, Instant::now()) else { return };
+                let order = match (&f, &mut film.clock) {
+                    (Filming::Began, c) => {
+                        *c = Some(Clock::start(now));
+                        None
+                    }
+                    (Filming::Pause, Some(c)) => {
+                        c.pause(!c.paused(), now);
+                        Some(Order::Pause(c.paused()))
+                    }
+                    (Filming::Mic, _) => {
+                        film.mic ^= true;
+                        Some(Order::Mic(film.mic))
+                    }
+                    (Filming::NoMic, _) => {
+                        film.mic = false;
+                        None
+                    }
+                    _ => None,
+                };
+                if let (Some(b), Some(film)) = (&self.film_bar, &self.st.film) {
+                    b.set(film.clock, film.mic);
+                }
+                if let (Some(o), Some((Some(to), _))) = (order, &self.film_end) {
+                    let _ = to.send(o);
+                }
+                if matches!(f, Filming::NoMic) {
+                    self.say(tr("Microphone"), tr("That did not work"));
+                }
+                self.cancel(Tick::Second);
+            }
             Filming::Stop => self.end_film(false),
             Filming::Over(made) => {
                 self.film_end = None;
                 self.film_frame = None;
+                self.film_bar = None;
                 self.st.film = None;
                 self.cancel(Tick::Second);
                 match made {
@@ -399,6 +437,7 @@ impl App {
     /// Stop recording. Without the last bytes the file is worth nothing, so before Smooth goes it has to `wait`.
     pub fn end_film(&mut self, wait: bool) {
         self.film_frame = None;
+        self.film_bar = None;
         if let Some((stop, done)) = &mut self.film_end {
             *stop = None;
             if wait {

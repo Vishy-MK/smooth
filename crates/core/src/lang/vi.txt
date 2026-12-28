@@ -351,6 +351,7 @@ Window = Cửa sổ
 Full screen = Toàn màn hình
 Record = Quay
 Recording = Bản ghi màn hình
+Microphone = Micrô
 Stop = Dừng
 Screenshots without the Snipping Tool, also with Print Screen = Chụp màn hình không cần Snipping Tool, cả bằng phím Print Screen
 The pill shows the volume instead of the Windows bubble = Hiện âm lượng ở nút trung tâm thay cho chỉ báo của Windows

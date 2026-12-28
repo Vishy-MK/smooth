@@ -348,6 +348,7 @@ Window = Fenêtre
 Full screen = Plein écran
 Record = Enregistrer l’écran
 Recording = Enregistrement
+Microphone = Micro
 Stop = Arrêter
 Screenshots without the Snipping Tool, also with Print Screen = Captures sans l’Outil Capture d’écran, aussi avec Impr. écran
 The pill shows the volume instead of the Windows bubble = La pilule affiche le volume à la place de la bulle Windows

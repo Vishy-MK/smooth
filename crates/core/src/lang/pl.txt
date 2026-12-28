@@ -347,6 +347,7 @@ Window = Okno
 Full screen = Cały ekran
 Record = Nagraj
 Recording = Nagranie
+Microphone = Mikrofon
 Stop = Zatrzymaj
 Screenshots without the Snipping Tool, also with Print Screen = Zrzuty ekranu bez Narzędzia Wycinanie, także klawiszem Print Screen
 The pill shows the volume instead of the Windows bubble = Głośność pokazuje pigułka zamiast okienka Windows

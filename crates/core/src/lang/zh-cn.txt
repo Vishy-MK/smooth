@@ -350,6 +350,7 @@ Window = 窗口
 Full screen = 全屏
 Record = 录制
 Recording = 录制
+Microphone = 麦克风
 Stop = 停止
 Screenshots without the Snipping Tool, also with Print Screen = 不使用截图工具即可截图，也可按 Print Screen
 The pill shows the volume instead of the Windows bubble = 用胶囊显示音量，替代系统音量浮窗

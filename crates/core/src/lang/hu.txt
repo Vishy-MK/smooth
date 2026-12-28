@@ -348,6 +348,7 @@ Window = Ablak
 Full screen = Teljes képernyő
 Record = Felvétel indítása
 Recording = Felvétel
+Microphone = Mikrofon
 Stop = Leállítás
 Screenshots without the Snipping Tool, also with Print Screen = Képernyőképek a Képmetsző nélkül, a Print Screen billentyűvel is
 The pill shows the volume instead of the Windows bubble = A hangerőt a pirula mutatja a Windows buborékja helyett

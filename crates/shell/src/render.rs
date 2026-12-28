@@ -69,6 +69,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "snap-filming" => Some(Menu::First { filming: true }),
             "snap-shot" => Some(Menu::Shot),
             "snap-film" => Some(Menu::Film),
+            "snap-rec" => Some(Menu::Rec),
             "snap-draw" => Some(Menu::Draw),
             _ => None,
         };
@@ -241,7 +242,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
-                    "film" => st.film = Some(Film { since: Some(Instant::now() - Duration::from_secs(83)) }),
+                    "film" => st.film = Some(Film { clock: Some(smooth_core::snap::Clock::start(Instant::now() - Duration::from_secs(83))), mic: false }),
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}

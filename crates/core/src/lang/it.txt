@@ -347,6 +347,7 @@ Window = Finestra
 Full screen = Schermo intero
 Record = Registra
 Recording = Registrazione
+Microphone = Microfono
 Stop = Interrompi
 Screenshots without the Snipping Tool, also with Print Screen = Screenshot senza lo Strumento di cattura, anche con Stamp
 The pill shows the volume instead of the Windows bubble = La pillola mostra il volume al posto dell'indicatore Windows

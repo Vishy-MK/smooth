@@ -351,6 +351,7 @@ Window = Janela
 Full screen = Ecrã inteiro
 Record = Gravar
 Recording = Gravação
+Microphone = Microfone
 Stop = Parar
 Screenshots without the Snipping Tool, also with Print Screen = Capturas sem a Ferramenta de Recorte, também com Print Screen
 The pill shows the volume instead of the Windows bubble = A pílula mostra o volume no lugar do aviso do Windows

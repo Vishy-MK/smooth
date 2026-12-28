@@ -7,6 +7,7 @@ use smooth_core::i18n::tr;
 use smooth_core::ics::{self, Event};
 use smooth_core::removal::Remove;
 use smooth_core::snap::Area;
+use smooth_platform::film::{Hear, News, Order};
 use smooth_core::stash::{is_shot, Picture, StashKind};
 use smooth_core::usage::{self, Plan};
 use smooth_platform as os;
@@ -25,9 +26,14 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// How a recording of the screen goes on.
 pub enum Filming {
     /// It gets ready. It stops when the first is dropped, and the other end of the second is gone once the file is whole.
-    /// The area is where on the desktop, unless it is a whole screen.
-    On(Sender<()>, Receiver<()>, Option<Area>),
+    /// The area is where on the desktop, unless it is the whole monitor.
+    On { orders: Sender<Order>, whole: Receiver<()>, monitor: isize, part: Option<Area>, mic: bool },
     Began,
+    /// Pause, or go on.
+    Pause,
+    /// Turn the microphone on or off.
+    Mic,
+    NoMic,
     /// The user has seen enough.
     Stop,
     /// Here it is; `None` if nothing came of it.
@@ -218,14 +224,20 @@ fn unused(dir: std::path::PathBuf, what: &str, end: &str) -> Option<std::path::P
     (1..100).map(|n| dir.join(if n == 1 { format!("{name}.{end}") } else { format!("{name} ({n}).{end}") })).find(|p| !p.exists())
 }
 /// Record a part of a monitor on this thread until the shell has enough. `face` is what it looks like at the start.
-pub fn film(link: &Link, monitor: isize, area: Area, sound: bool, face: Pixels) {
-    let (stop, wait) = channel();
-    let (_whole, done) = channel();
+pub fn film(link: &Link, monitor: isize, area: Area, hear: Hear, face: Pixels) {
+    let (orders, wait) = channel();
+    let (_done, whole) = channel();
     let part = os::util::monitors().iter().find(|m| m.id == monitor && (area.w() < m.w & !1 || area.h() < m.h & !1)).map(|m| Area::new(area.l + m.x, area.t + m.y, area.r + m.x, area.b + m.y));
-    link.send(Msg::Film(Filming::On(stop, done, part)));
+    link.send(Msg::Film(Filming::On { orders, whole, monitor, part, mic: hear.mic }));
     let save = || {
         let path = unused(os::util::videos_dir()?, tr("Recording"), "mp4")?;
-        os::film::record(monitor, area, sound, &path, || link.send(Msg::Film(Filming::Began)), &wait).map_err(|e| eprintln!("recording: {e}")).ok()?;
+        let tell = |n| {
+            link.send(Msg::Film(match n {
+                News::Began => Filming::Began,
+                News::NoMic => Filming::NoMic,
+            }))
+        };
+        os::film::record(monitor, area, hear, &path, &tell, &wait).map_err(|e| eprintln!("recording: {e}")).ok()?;
         Some(Copied {
             picture: Some(Picture { w: area.w() as u32, h: area.h() as u32, bytes: path.metadata().map_or(0, |m| m.len()), shot: true }),
             small: Some(face),

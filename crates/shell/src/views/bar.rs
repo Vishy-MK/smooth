@@ -645,9 +645,11 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(16.0);
         }
         Pill::Film => {
-            let time = st.film.and_then(|f| f.since).map_or(0, |t| t.elapsed().as_secs() as i64);
+            let clock = st.film.and_then(|f| f.clock);
+            let time = clock.map_or(0, |c| c.at(std::time::Instant::now()).as_secs() as i64);
+            let dot = if clock.is_some_and(|c| c.paused()) { c.faint } else { c.bad };
             f.gap(16.0);
-            f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 5.0, c.bad));
+            f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 5.0, dot));
             f.gap(10.0);
             f.sized(&countdown(time), &countdown(time.max(600)), 15.0, 600, c.text);
             f.gap(10.0);
