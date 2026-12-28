@@ -375,7 +375,8 @@ impl App {
     }
     pub fn filming(&mut self, f: Filming) {
         match f {
-            Filming::On(stop, done) => {
+            Filming::On(stop, done, part) => {
+                self.film_frame = part.and_then(|a| snap::Frame::new(a, self.st.pal.accent));
                 self.film_end = Some((Some(stop), done));
                 self.st.film = Some(Film { since: None });
             }
@@ -383,6 +384,7 @@ impl App {
             Filming::Stop => self.end_film(false),
             Filming::Over(made) => {
                 self.film_end = None;
+                self.film_frame = None;
                 self.st.film = None;
                 self.cancel(Tick::Second);
                 match made {
@@ -396,6 +398,7 @@ impl App {
     }
     /// Stop recording. Without the last bytes the file is worth nothing, so before Smooth goes it has to `wait`.
     pub fn end_film(&mut self, wait: bool) {
+        self.film_frame = None;
         if let Some((stop, done)) = &mut self.film_end {
             *stop = None;
             if wait {

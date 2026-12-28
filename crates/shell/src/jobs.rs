@@ -25,7 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// How a recording of the screen goes on.
 pub enum Filming {
     /// It gets ready. It stops when the first is dropped, and the other end of the second is gone once the file is whole.
-    On(Sender<()>, Receiver<()>),
+    /// The area is where on the desktop, unless it is a whole screen.
+    On(Sender<()>, Receiver<()>, Option<Area>),
     Began,
     /// The user has seen enough.
     Stop,
@@ -220,7 +221,8 @@ fn unused(dir: std::path::PathBuf, what: &str, end: &str) -> Option<std::path::P
 pub fn film(link: &Link, monitor: isize, area: Area, sound: bool, face: Pixels) {
     let (stop, wait) = channel();
     let (_whole, done) = channel();
-    link.send(Msg::Film(Filming::On(stop, done)));
+    let part = os::util::monitors().iter().find(|m| m.id == monitor && (area.w() < m.w & !1 || area.h() < m.h & !1)).map(|m| Area::new(area.l + m.x, area.t + m.y, area.r + m.x, area.b + m.y));
+    link.send(Msg::Film(Filming::On(stop, done, part)));
     let save = || {
         let path = unused(os::util::videos_dir()?, tr("Recording"), "mp4")?;
         os::film::record(monitor, area, sound, &path, || link.send(Msg::Film(Filming::Began)), &wait).map_err(|e| eprintln!("recording: {e}")).ok()?;

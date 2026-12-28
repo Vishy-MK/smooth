@@ -224,6 +224,8 @@ pub struct App {
     pub sketch: Option<u64>,
     /// What ends the recording that is going on, and what tells that its file is whole.
     pub film_end: Option<(Option<Sender<()>>, Receiver<()>)>,
+    /// Around what is being recorded.
+    pub film_frame: Option<crate::snap::Frame>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
@@ -327,6 +329,7 @@ impl App {
             bubble: Default::default(),
             sketch: None,
             film_end: None,
+            film_frame: None,
             taking: None,
             reveal: false,
             apps_at: None,

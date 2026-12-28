@@ -195,6 +195,17 @@ pub fn picture(gfx: &Gfx, c: &Palette, scale: f32, menu: Menu) -> Result<Pixels>
     Ok(d.crop(d.all()))
 }
 
+/// What the box around an area looks like, for `smooth --render`.
+pub fn box_picture(c: &Palette, scale: f32) -> Result<Pixels> {
+    let gone = || Error::from(E_FAIL);
+    let px = |v: f32| (v * scale) as i32;
+    let (bright, d) = (Dib::new(px(360.0), px(220.0)).ok_or_else(gone)?, Dib::new(px(360.0), px(220.0)).ok_or_else(gone)?);
+    bright.fill(bright.all(), rgb(0x8ea0c4));
+    d.fill(d.all(), rgb(0x4e586b));
+    Line::new(c.accent, scale).ok_or_else(gone)?.window(&d, &bright, d.all().grow(-px(30.0)));
+    Ok(d.crop(d.all()))
+}
+
 static BUSY: AtomicBool = AtomicBool::new(false);
 /// Whether a recording gets what the computer plays; as it was the last time.
 static SOUND: AtomicBool = AtomicBool::new(false);
@@ -442,6 +453,95 @@ fn next(m: &mut MSG) -> bool {
     unsafe { GetMessageW(m, None, 0, 0).0 > 0 }
 }
 
+/// A fine line with round corners. GDI only knows jagged ones, so all four are cut from a small picture of a ring.
+struct Line {
+    ring: Dib,
+    round: i32,
+    thick: i32,
+    colour: Color,
+}
+impl Line {
+    fn new(colour: Color, scale: f32) -> Option<Line> {
+        let (round, thick) = ((9.0 * scale).round() as i32, (1.5 * scale).round() as i32);
+        let mut ring = Dib::new(2 * round, 2 * round)?;
+        for (i, p) in ring.bytes().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let at = |v: i32| (v - round) as f32 + 0.5;
+            let d = at(i as i32 % (2 * round)).hypot(at(i as i32 / (2 * round)));
+            let a = (round as f32 - d + 0.5).clamp(0.0, 1.0) * (d - (round - thick) as f32 + 0.5).clamp(0.0, 1.0);
+            *p = [colour.b, colour.g, colour.r, 1.0].map(|v| (v * a * 255.0).round() as u8);
+        }
+        Some(Line { ring, round, thick, colour })
+    }
+    /// What is too small for round corners has none.
+    fn corner(&self, a: Area) -> i32 {
+        if a.w().min(a.h()) < 2 * self.round { 0 } else { self.round }
+    }
+    /// Along the inside of `a`.
+    fn draw(&self, to: &Dib, a: Area) {
+        let (q, t, far) = (self.corner(a), self.thick, 2 * self.round);
+        for e in [Area::new(a.l + q, a.t, a.r - q, a.t + t), Area::new(a.l + q, a.b - t, a.r - q, a.b), Area::new(a.l, a.t + q, a.l + t, a.b - q), Area::new(a.r - t, a.t + q, a.r, a.b - q)] {
+            to.fill(e, self.colour);
+        }
+        if q > 0 {
+            for (at, (x, y)) in [((a.l, a.t), (0, 0)), ((a.r - far, a.t), (q, 0)), ((a.l, a.b - far), (0, q)), ((a.r - far, a.b - far), (q, q))] {
+                to.blend(&self.ring, at, Area::new(x, y, x + q, y + q));
+            }
+        }
+    }
+    /// Show this part of a picture within the line.
+    fn window(&self, to: &Dib, from: &Dib, a: Area) {
+        let q = self.corner(a);
+        unsafe {
+            let was = SaveDC(to.dc);
+            let round = CreateRoundRectRgn(a.l, a.t, a.r + 1, a.b + 1, 2 * q, 2 * q);
+            ExtSelectClipRgn(to.dc, Some(round), RGN_AND);
+            let _ = DeleteObject(round.into());
+            to.copy(from, a.and(to.all()));
+            let _ = RestoreDC(to.dc, was);
+        }
+        self.draw(to, a);
+    }
+}
+
+/// A line around what is being recorded. It is not in the film, and clicks go through it. Nothing ever moves in it, so it
+/// costs nothing. It belongs to the thread that reads the messages of the shell.
+pub struct Frame(HWND);
+impl Frame {
+    pub fn new(a: Area, colour: Color) -> Option<Frame> {
+        const NAME: PCWSTR = w!("SmoothFrame");
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let here = util::monitor_at(a.l, a.t);
+        let line = Line::new(colour, util::monitors().iter().find(|m| m.id == here).map_or(1.0, |m| m.scale))?;
+        let o = a.grow(line.thick);
+        let mut p = Dib::new(o.w(), o.h())?;
+        line.draw(&p, p.all());
+        // What GDI filled has no alpha yet.
+        p.bytes().as_chunks_mut::<4>().0.iter_mut().filter(|q| q[3] == 0 && **q != [0; 4]).for_each(|q| q[3] = 255);
+        unsafe {
+            let hi = GetModuleHandleW(None).ok()?;
+            // The second time it is there already.
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), hInstance: hi.into(), lpszClassName: NAME, ..Default::default() });
+            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            let f = Frame(CreateWindowExW(style, NAME, None, WS_POPUP, o.l, o.t, o.w(), o.h(), None, None, Some(hi.into()), None).ok()?);
+            // Rather none at all than one in the film.
+            SetWindowDisplayAffinity(f.0, WDA_EXCLUDEFROMCAPTURE).ok()?;
+            let (size, how) = (SIZE { cx: o.w(), cy: o.h() }, BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() });
+            UpdateLayeredWindow(f.0, None, None, Some(&size), Some(p.dc), Some(&POINT::default()), COLORREF(0), Some(&how), ULW_ALPHA).ok()?;
+            let _ = ShowWindow(f.0, SW_SHOWNOACTIVATE);
+            Some(f)
+        }
+    }
+}
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 /// Let the user choose a part of the screen. `None` if they changed their mind. The first bar asks what it is for, the
 /// others are for a screenshot and for a recording. Whoever drags at once wants a screenshot.
 fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
@@ -465,7 +565,7 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
     let mine = here(Area::new(m.x, m.y, m.x + m.w, m.y + m.h));
     let show = |i: usize| Shown::new(&bars[i], (mine.l + (mine.w() - bars[i].w) / 2, mine.t + (20.0 * m.scale) as i32));
     let mut shown = show(0).ok_or_else(gone)?;
-    let thick = (2.0 * m.scale).round() as i32;
+    let line = Line::new(accent, m.scale).ok_or_else(gone)?;
 
     let win = Window::new(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, x0, y0, w, h)?;
     let (px, py) = util::cursor();
@@ -495,8 +595,7 @@ fn take(bars: &[Bar], m: &Monitor, accent: Color) -> Result<Option<Taken>> {
                 win.paint(&back, |a| {
                     back.copy(&dim, a);
                     if let Some(c) = chosen {
-                        back.fill(c, if film { rgb(COLOURS[0]) } else { accent });
-                        back.copy(&screen, c.grow(-thick).and(back.all()));
+                        line.window(&back, &screen, c);
                     }
                     if from.is_none() {
                         shown.paint(&back, |k| match k {
@@ -696,6 +795,8 @@ mod tests {
     fn live<T>(job: impl FnOnce(&[Bar], &Monitor) -> Result<T>, script: impl FnOnce(&[Bar], &Monitor) -> Vec<(u32, usize, (i32, i32))>) -> T {
         let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
         let _queue = unsafe {
+            // The shell has one thread for this that stays. Here they come and go, and what is kept for the next must not go with them.
+            let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
             CreateDispatcherQueueController(queue).unwrap()
         };
@@ -723,6 +824,26 @@ mod tests {
         let Some(Taken::Picture(p)) = p else { panic!("no picture") };
         assert_eq!((p.w, p.h), (320, 180));
         assert!(p.bgra.iter().skip(3).step_by(4).all(|a| *a == 255));
+    }
+    #[test]
+    #[ignore = "shows a frame for a moment"]
+    fn live_frame() {
+        let a = Area::new(300, 300, 620, 480);
+        let lit = |x, y| unsafe {
+            _ = DwmFlush();
+            _ = DwmFlush();
+            let dc = GetDC(None);
+            let c = GetPixel(dc, x, y);
+            ReleaseDC(None, dc);
+            c.0 == 0xf6823b
+        };
+        let f = Frame::new(a, rgb(0x3b82f6)).unwrap();
+        assert!(!lit(299, 400), "it can be seen in a recording");
+        unsafe { SetWindowDisplayAffinity(f.0, WDA_NONE).unwrap() };
+        assert!(lit(299, 400) && lit(620, 400) && lit(450, 299) && lit(450, 480), "it cannot be seen on the screen");
+        assert!(!lit(301, 400) && !lit(618, 478), "it covers what is recorded");
+        drop(f);
+        assert!(!lit(299, 400), "it stays");
     }
     #[test]
     #[ignore = "covers the screen for a moment"]

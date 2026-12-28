@@ -60,6 +60,9 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        if name == "snap-box" {
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &crate::snap::box_picture(&st.pal, scale)?);
+        }
         use crate::snap::Menu;
         let bar = match name {
             "snap" => Some(Menu::First { filming: false }),

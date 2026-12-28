@@ -45,7 +45,7 @@ Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you w
 itself; *Settings → Shortcuts → Win+Shift+S* hands it back to the Snipping Tool.
 
 **Record** in the same bar has a menu of its own and makes an MP4 of an area, a window's place or the whole screen instead, with what the computer plays if you turn that on, and never
-with the microphone. The pill shows a red dot, the time and a button to stop; then the film waits there like a screenshot, and is in *Videos*.
+with the microphone. A fine frame that is not in the film shows what is recorded, and the pill a red dot, the time and a button to stop; then the film waits there like a screenshot, and is in *Videos*.
 
 The picture flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
 closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
