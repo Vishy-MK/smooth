@@ -1044,6 +1044,7 @@ impl App {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
+            Key::Shot => self.snap(),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1103,6 +1104,7 @@ impl App {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
+            VK_S if shift && self.st.cfg.general.shots => return self.snap(),
             VK_S if shift => "ms-screenclip:",
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",

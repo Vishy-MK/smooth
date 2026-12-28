@@ -36,6 +36,8 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
+    /// A screenshot of ours; `None` if it could not be kept.
+    Shot(Option<Copied>),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -186,12 +188,27 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
             path
         }
     };
+    Some(kept(p, &path, shot))
+}
+fn kept(p: &Pixels, path: &std::path::Path, shot: bool) -> Copied {
     let k = (BIG as f32 / p.w.max(p.h) as f32).min(1.0);
-    Some(Copied {
+    Copied {
         picture: Some(Picture { w: p.w, h: p.h, bytes: path.metadata().map_or(0, |m| m.len()), shot }),
         small: shot.then(|| p.shrink((p.w as f32 * k) as u32, (p.h as f32 * k) as u32)),
         kind: StashKind::Image(path.to_string_lossy().into_owned()),
-    })
+    }
+}
+/// Save a screenshot of ours where Windows keeps them, and copy it.
+pub fn keep_shot(link: &Link, p: &Pixels) {
+    let save = || {
+        let dir = os::util::screenshots_dir()?;
+        let name = format!("{} {}", tr("Screenshot"), date::stamp(os::util::local_now()));
+        let path = (1..100).map(|n| dir.join(if n == 1 { format!("{name}.png") } else { format!("{name} ({n}).png") })).find(|p| !p.exists())?;
+        os::image::save_png(&path, p).ok()?;
+        os::clipboard::write(link.host, &os::clipboard::Clip::Png(std::fs::read(&path).ok()?));
+        Some(kept(p, &path, true))
+    };
+    link.send(Msg::Shot(save()));
 }
 
 #[derive(Clone, Copy)]

@@ -423,6 +423,23 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// Where the open windows are, front to back, without their invisible edges.
+pub fn frames() -> Vec<smooth_core::snap::Area> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        unsafe {
+            let mut r = RECT::default();
+            if on_taskbar(h) && !IsIconic(h).as_bool() && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_ok() {
+                (*(l.0 as *mut Vec<smooth_core::snap::Area>)).push(smooth_core::snap::Area::new(r.left, r.top, r.right, r.bottom));
+            }
+        }
+        true.into()
+    }
+    let mut all = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
+    }
+    all
+}
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
 pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
     unsafe {

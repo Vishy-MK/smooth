@@ -40,7 +40,11 @@ notification, a volume change, a microphone or camera in use, a login code to co
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
 
-**A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
+**A screenshot** (<kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> or <kbd>Print Screen</kbd>) freezes the screen: drag over a part of it, click a window, or press
+<kbd>Enter</kbd> for all of it. It is copied, saved in *Pictures → Screenshots*, and drawn on with a pen, a highlighter, arrows and blur. Smooth does this
+itself; *Settings → Shortcuts → Win+Shift+S* hands it back to the Snipping Tool.
+
+The picture flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
 closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
 
 ![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)

@@ -717,7 +717,15 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
                 ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
             });
-            f.gap(20.0);
+            f.gap(8.0);
+            let mut keys = vec![(g::COPY, tr("Copy"), Act::StashCopy(shot.id)), (g::DELETE, tr("Delete"), Act::StashDelete(shot.id))];
+            if let Some(p) = item.face() {
+                keys.insert(1, (g::EDIT, tr("Draw on it"), Act::Edit(p.into())));
+            }
+            for (glyph, label, act) in keys {
+                f.add(30.0, |ui, r| _ = ui.icon_button(r.center(30.0, 30.0), glyph, label, act));
+            }
+            f.gap(8.0);
         }
         Pill::Code => {
             let Some(k) = &st.code else { return };

@@ -349,6 +349,7 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+Shift+S", tr("Screenshots without the Snipping Tool, also with Print Screen"), cfg.general.shots, |c| c.general.shots ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),

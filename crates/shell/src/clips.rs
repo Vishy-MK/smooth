@@ -9,7 +9,7 @@ use crate::surface::Place;
 use crate::take::{self, Load};
 use crate::ui::Ui;
 use crate::views::{clips, topic};
-use crate::win;
+use crate::{snap, win};
 use smooth_compose::Bitmap;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
@@ -372,10 +372,21 @@ impl App {
     pub fn told_by_shot(&self, aumid: &str) -> bool {
         aumid.starts_with(SNIPPING) && self.shots.recent(Instant::now())
     }
-    pub fn draw_on(&mut self, path: String) {
-        self.expect();
+    /// Take a screenshot.
+    pub fn snap(&mut self) {
+        // Our own panel should not be in the picture.
+        let wait = if self.panel().is_some() { Duration::from_millis(350) } else { Duration::ZERO };
         self.close(false);
         self.drop_shot();
+        snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Take(wait));
+    }
+    pub fn draw_on(&mut self, path: String) {
+        self.close(false);
+        self.drop_shot();
+        if self.st.cfg.general.shots {
+            return snap::start(&self.gfx, &self.st.pal, &self.link, snap::Job::Draw(path));
+        }
+        self.expect();
         util::thread("edit", move || {
             apps::draw_on(&path);
         });

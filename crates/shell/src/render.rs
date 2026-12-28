@@ -60,6 +60,10 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        if matches!(name, "snap" | "snap-draw") {
+            let p = crate::snap::picture(&gfx, &st.pal, scale, name == "snap")?;
+            return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &p);
+        }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);

@@ -183,6 +183,12 @@ impl App {
                 self.forget_pictures(vec![]);
             }
             Act::StashDelete(id) => {
+                // Thrown away right after it was taken: then the file is not wanted either.
+                if let (true, Some(StashKind::Image(p))) = (self.st.shot.is_some_and(|s| s.id == id), self.st.stash.get(id).map(|i| i.kind.clone())) {
+                    if !std::path::Path::new(&p).starts_with(crate::app::file("stash")) {
+                        util::thread("recycle", move || util::recycle(&p));
+                    }
+                }
                 let gone = self.st.stash.remove(id);
                 self.forget_pictures(gone);
             }
@@ -348,6 +354,7 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::Url(u) if self.st.cfg.general.shots && u.starts_with("ms-screenclip:") => self.snap(),
             Act::Url(u) => {
                 self.expect();
                 self.close(false);

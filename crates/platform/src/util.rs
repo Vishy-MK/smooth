@@ -262,6 +262,19 @@ pub fn reveal(path: &str) {
     run("explorer.exe", &format!("/select,\"{path}\""), false);
 }
 
+/// `Pictures\Screenshots`, wherever that is.
+pub fn screenshots_dir() -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(&FOLDERID_Screenshots, KF_FLAG_CREATE, None).ok().map(|p| take(p).into()) }
+}
+/// Put a file into the Recycle Bin.
+pub fn recycle(path: &str) {
+    let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NO_UI).0 as u16, ..Default::default() };
+    unsafe {
+        SHFileOperationW(&mut op);
+    }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {
