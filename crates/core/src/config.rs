@@ -231,6 +231,10 @@ impl Bar {
 #[serde(default)]
 pub struct Home {
     pub media: bool,
+    /// Which buttons stand beside the music in the pill.
+    pub pill_previous: bool,
+    pub pill_play: bool,
+    pub pill_next: bool,
     pub timer: bool,
     pub stash: bool,
     pub todo: bool,
@@ -361,7 +365,18 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self {
+            media: true,
+            pill_previous: true,
+            pill_play: true,
+            pill_next: true,
+            timer: true,
+            stash: true,
+            todo: true,
+            notifications: true,
+            calendar: true,
+            focus_minutes: 25,
+        }
     }
 }
 impl Default for WeatherCfg {
@@ -488,6 +503,15 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn each_music_button_of_the_pill_is_a_choice_of_its_own() {
+        let old = Config::parse("[home]\nmedia = false").home;
+        assert_eq!((old.pill_previous, old.pill_play, old.pill_next), (true, true, true));
+        let c = Config::parse("[home]\npill_previous = false\npill_next = false");
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap()).home;
+        assert_eq!((saved.pill_previous, saved.pill_play, saved.pill_next), (false, true, false));
     }
 
     #[test]

@@ -100,6 +100,9 @@ To keep a notification-area icon on the bar, open quick settings and choose *Pin
 You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
 Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
 
+While music plays, the pill has buttons for the previous track, play and pause, and the next track.
+Choose which of them to show under *Settings → Home panel → Music buttons in the pill*.
+
 ## Your taskbar always comes back
 
 Replacing a part of the system is only acceptable if it can never leave you without one.

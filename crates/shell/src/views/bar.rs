@@ -10,6 +10,7 @@ use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use smooth_platform::media::{Cmd, Track};
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -552,6 +553,20 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// The buttons beside the music, as chosen in the settings. What the player does not offer now has no command, but keeps
+/// its place, so that nothing moves under the pointer between two tracks.
+fn music_keys(st: &State, t: &Track) -> impl Iterator<Item = (char, &'static str, Option<Cmd>)> {
+    let h = &st.cfg.home;
+    let (glyph, label) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    [
+        (h.pill_previous, (g::PREV, tr("Previous"), t.can_prev.then_some(Cmd::Prev))),
+        (h.pill_play, (glyph, label, Some(Cmd::Toggle))),
+        (h.pill_next, (g::NEXT, tr("Next"), t.can_next.then_some(Cmd::Next))),
+    ]
+    .into_iter()
+    .filter_map(|(on, key)| on.then_some(key))
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
@@ -614,7 +629,17 @@ fn pill(f: &mut Flow, st: &State) {
                     ui.text(&t.artist, a, 11.5, 400, c.dim);
                 }
             });
-            f.gap(14.0);
+            f.gap(8.0);
+            for (glyph, label, cmd) in music_keys(st, t) {
+                f.add(30.0, |ui, r| {
+                    let r = r.center(30.0, 30.0);
+                    match cmd {
+                        Some(cmd) => _ = ui.icon_button(r, glyph, label, Act::Media(cmd)),
+                        None => ui.p.icon(glyph, r, 15.0, c.faint),
+                    }
+                });
+            }
+            f.gap(6.0);
             f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
             f.gap(16.0);
         }
@@ -777,6 +802,34 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn the_pill_has_the_music_buttons_that_were_chosen() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let mut t = Track {
+            app: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 0.0,
+            at: std::time::Instant::now(),
+            can_next: true,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        };
+        let keys = |st: &State, t: &Track| music_keys(st, t).collect::<Vec<_>>();
+        // All of them at first; one the player does not offer keeps its place and does nothing.
+        assert_eq!(keys(&st, &t), [(g::PREV, "Previous", None), (g::PAUSE, "Pause", Some(Cmd::Toggle)), (g::NEXT, "Next", Some(Cmd::Next))]);
+        (st.cfg.home.pill_previous, st.cfg.home.pill_next, t.playing) = (false, false, false);
+        assert_eq!(keys(&st, &t), [(g::PLAY, "Play", Some(Cmd::Toggle))]);
+        st.cfg.home.pill_play = false;
+        assert!(keys(&st, &t).is_empty());
     }
 
     #[test]
